@@ -36,7 +36,7 @@ export function aiRoutes(): Router {
     // espacio y puntuacion inocua. Asi caen comillas, backticks, barras y saltos
     // de linea, que son los que permiten reescribir la instruccion.
     const sanitizePrompt = (v: any) =>
-      String(v).replace(/[^p{L}p{N} .,%&()+-]/gu, '').slice(0, 100).trim();
+      String(v).replace(/[^\p{L}\p{N} .,%&()+-]/gu, '').slice(0, 100).trim();
     productName = sanitizePrompt(productName);
     productBrand = productBrand ? sanitizePrompt(productBrand) : 'Kiosco';
 

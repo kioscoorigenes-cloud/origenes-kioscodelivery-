@@ -65,5 +65,5 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   } else {
     console.error('Firestore Error:', errInfo.error, '| op:', errInfo.operationType, '| path:', errInfo.path);
   }
-  throw new Error(JSON.stringify(errInfo));
+  throw new Error(`Firestore error: ${errInfo.error} (${errInfo.operationType} ${errInfo.path})`);
 }
