@@ -6,6 +6,8 @@ import Onboarding from './components/Onboarding';
 import { Product, Order, PromoBanner, DeliveryZone, Combo } from './types';
 import { DEFAULT_PRODUCTS, HIDDEN_CATS, getFallbackStoreImage } from './data';
 import { playChime } from './utils/audio';
+import { requestNotificationPermission, notifyNewOrder, notifyOrderStatusChange } from './utils/pushNotifications';
+import { orderStatusLabel } from './utils/orderStatus';
 import { authedFetch } from './utils/authedFetch';
 import { collection, onSnapshot, doc, setDoc, deleteDoc, addDoc } from 'firebase/firestore';
 import { onAuthStateChanged, User } from 'firebase/auth';
@@ -396,6 +398,24 @@ export default function App() {
         if (prev.length > 0 && newOrders.length > 0) {
           playChime();
           setNewOrderToast(newOrders[0]);
+          // Push notification para admin: nuevo pedido
+          if (isAdminRef.current) {
+            for (const no of newOrders) {
+              notifyNewOrder(no.id, no.total, no.customerName);
+            }
+          }
+        }
+        // Push notification para cliente: cambio de estado en sus pedidos
+        if (!isAdminRef.current && prev.length > 0) {
+          const savedPhone = (() => { try { return localStorage.getItem('origenes_last_phone') ?? ''; } catch { return ''; } })();
+          if (savedPhone) {
+            for (const order of ordersList) {
+              const prevOrder = prev.find(p => p.docId === order.docId);
+              if (prevOrder && prevOrder.status !== order.status && order.customerPhone === savedPhone) {
+                notifyOrderStatusChange(order.id, order.status, orderStatusLabel(order.status));
+              }
+            }
+          }
         }
         return ordersList;
       });

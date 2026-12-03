@@ -37,6 +37,37 @@ export default defineConfig(() => {
               }
             },
             {
+              // Imágenes de productos en Firebase Storage / Google: CacheFirst
+              // con límite para que el celular no se llene. Segunda visita = instantáneo.
+              urlPattern: /^https:\/\/firebasestorage\.googleapis\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'product-images',
+                expiration: {
+                  maxEntries: 500,
+                  maxAgeSeconds: 60 * 60 * 24 * 30 // 30 días
+                },
+                cacheableResponse: {
+                  statuses: [0, 200]
+                }
+              }
+            },
+            {
+              // Imágenes de Google (lh3, etc.) — avatares, fotos subidas por URL de Google
+              urlPattern: /^https:\/\/lh[0-9]+\.googleusercontent\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'google-images',
+                expiration: {
+                  maxEntries: 200,
+                  maxAgeSeconds: 60 * 60 * 24 * 7 // 7 días
+                },
+                cacheableResponse: {
+                  statuses: [0, 200]
+                }
+              }
+            },
+            {
               // Solo assets del MISMO origen (y no /api/*). Se excluye a propósito
               // el stream de Firestore (firestore.googleapis.com, cross-origin):
               // así el Service Worker no corta ni degrada el seguimiento en vivo
