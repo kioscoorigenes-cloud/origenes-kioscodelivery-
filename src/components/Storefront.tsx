@@ -187,6 +187,11 @@ export const Storefront: React.FC<StorefrontProps> = ({
     }
   }, [navigate]);
   const [currentCat, setCurrentCat] = useState<string>('all');
+
+  // Helper: producto efectivamente en stock (inStock=true Y stockQty no es 0)
+  // Resuelve inconsistencia cuando stockQty=0 pero inStock quedó en true
+  const isInStock = useCallback((p: Product) => p.inStock && (p.stockQty == null || p.stockQty > 0), []);
+
   // Age-gate: verificación de edad para categorías de alcohol (Google Play policy)
   const [ageVerified, setAgeVerified] = useState<boolean>(() => {
     try { return sessionStorage.getItem('origenes_age_verified') === 'true'; } catch { return false; }
@@ -391,7 +396,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
     const newCart: Record<number, number> = {};
     order.items.forEach(item => {
       const prod = products.find(p => p.id === item.id);
-      if (prod && prod.inStock) {
+      if (prod && isInStock(prod)) {
         newCart[prod.id] = item.qty;
       }
     });
@@ -475,7 +480,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
 
   const crossSellProducts = useMemo(() => {
     // Candidates are inStock and NOT currently in the shopping cart
-    const candidates = products.filter(p => p.inStock && !cart[p.id]);
+    const candidates = products.filter(p => isInStock(p) && !cart[p.id]);
 
     // Sort candidates:
     // 1. Discounted products first (p.orig !== null && p.orig > p.price)
@@ -1258,9 +1263,9 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
     return products.filter(p => 
       p.cat === selectedProduct.cat && 
       p.id !== selectedProduct.id && 
-      p.inStock
+      isInStock(p)
     ).slice(0, 4); // Suggest top 4
-  }, [selectedProduct, products]);
+  }, [selectedProduct, products, isInStock]);
 
   // Mandatory constraints logic to validate checkout fields
   const handleProceedToCheckout = () => {
@@ -1942,7 +1947,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                 </div>
                 
                 <div className="flex gap-3 overflow-x-auto pb-1 select-none no-scrollbar">
-                  {(products.filter(p => p.featured && p.inStock).length > 0 ? products.filter(p => p.featured && p.inStock) : products.filter(p => p.inStock).slice(0, 20)).map(p => {
+                  {(products.filter(p => p.featured && isInStock(p)).length > 0 ? products.filter(p => p.featured && isInStock(p)) : products.filter(p => isInStock(p)).slice(0, 20)).map(p => {
                     const discount = p.orig ? Math.round((1 - p.price / p.orig) * 100) : 0;
                     return (
                       <div 
@@ -2028,7 +2033,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                   Novedades recién llegadas
                 </h3>
                 <div className="bg-white rounded-xl border border-slate-200 shadow-sm divide-y divide-slate-100 overflow-hidden">
-                  {products.filter(p => p.neww && p.inStock).slice(0, 4).map(p => (
+                  {products.filter(p => p.neww && isInStock(p)).slice(0, 4).map(p => (
                     <div 
                       key={p.id}
                       onClick={() => openProdModal(p)}
@@ -2282,7 +2287,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                     const VirtualRow = ({ index, style }: { index: number; style: React.CSSProperties }) => {
                       const p = items[index];
                       if (!p) return null;
-                      const ok = p.inStock;
+                      const ok = isAdminMode ? p.inStock : isInStock(p);
                       const qtyInCart = cart[p.id] || 0;
 
                       if (isAdminMode) {
@@ -2540,7 +2545,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
               <div>
                 <h3 className="text-sm font-extrabold text-slate-800 mb-2 px-1">Productos con descuento directo</h3>
                 <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-sm">
-                  {products.filter(p => p.orig && p.inStock).map((p) => {
+                  {products.filter(p => p.orig && isInStock(p)).map((p) => {
                     const discount = Math.round((1 - p.price / p.orig!) * 100);
                     return (
                       <div 
@@ -3139,7 +3144,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                     </>
                   )}
                   
-                  {!selectedProduct.inStock && (
+                  {!isInStock(selectedProduct) && (
                     <div className="absolute inset-x-0 bottom-0 bg-red-600 text-white text-center py-1 text-xs font-black tracking-wiest uppercase shadow z-10">
                       Sin Stock Disponible
                     </div>
@@ -3167,7 +3172,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                 </div>
 
                 {/* LOGIC COMPONENT FOR "SIMILARES" (Alternative items) IF INSUFFICIENT STOCK */}
-                {!selectedProduct.inStock && (
+                {!isInStock(selectedProduct) && (
                   <div className="mt-5 border-t border-slate-100 pt-4" id="section-similar-products">
                     <div className="flex items-center gap-1.5 text-blue-600 text-xs font-black uppercase tracking-wider mb-2.5">
                       <Info size={13} />
@@ -3224,7 +3229,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                 
                 {/* Modal controls */}
                 <div className="flex items-center justify-between border-t border-slate-100 mt-5 pt-4">
-                  {selectedProduct.inStock ? (
+                  {isInStock(selectedProduct) ? (
                     <>
                       <div className="flex items-center gap-2">
                         <button 

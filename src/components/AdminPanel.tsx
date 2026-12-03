@@ -2146,7 +2146,7 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                       <div className="flex items-center gap-1.5">
                         <span className="text-xs font-extrabold text-slate-800">Pedido #{o.id}</span>
                         <span className="text-[9.5px] font-semibold text-slate-400 italic">
-                          ({o.delivery === 'envio' ? 'Pedidos Va 🛵' : 'Retiro'})
+                          ({o.delivery === 'envio' ? 'Envío 🛵' : 'Retiro'})
                         </span>
                       </div>
                       <p className="text-[10px] text-slate-400 mt-0.5 font-medium">
@@ -2276,7 +2276,7 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                     <p><b>Celular:</b> {o.customerPhone || 'S/D'}</p>
                     {o.customerLocation && (
                       <div className="bg-blue-50/60 border border-blue-100 rounded-xl p-2.5 mt-1.5 flex flex-col gap-1.5 align-start text-xs font-bold text-slate-800 animate-fade-in whitespace-pre-wrap break-words">
-                        <span className="text-[10px] uppercase font-black tracking-wider text-blue-600 flex items-center gap-1 leading-none">📍 Dirección de Despacho (Pedidos Va)</span>
+                        <span className="text-[10px] uppercase font-black tracking-wider text-blue-600 flex items-center gap-1 leading-none">📍 Dirección de Despacho</span>
                         <span className="font-sans leading-relaxed font-semibold text-[11px] block text-slate-800">{o.customerLocation}</span>
                         <button
                           type="button"
@@ -4704,7 +4704,7 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                   <p className="mb-1"><b>Celular:</b> {selectedOrder.customerPhone || 'Sin celular'}</p>
                   {selectedOrder.customerLocation && (
                     <div className="bg-blue-50/60 border border-blue-200 rounded-xl p-3 mt-2.5 flex flex-col gap-1.5 align-start text-xs font-bold text-slate-800 animate-fade-in whitespace-pre-wrap break-words text-left">
-                      <span className="text-[10px] uppercase font-black tracking-wider text-blue-600 flex items-center gap-1 leading-none">📍 Despacho (Pedidos Va)</span>
+                      <span className="text-[10px] uppercase font-black tracking-wider text-blue-600 flex items-center gap-1 leading-none">📍 Despacho</span>
                       <span className="font-sans leading-relaxed font-semibold text-[11px] block text-slate-800">{selectedOrder.customerLocation}</span>
                       <button
                         type="button"
@@ -4789,7 +4789,7 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                     {/* Shipping pre-calculated values */}
                     {selectedOrder.delivery === 'envio' && (
                       <div className="p-2.5 flex justify-between items-center bg-blue-50/35 text-blue-600 text-xs font-bold font-semibold border-t">
-                        <span>Costos de Delivery (Pedidos Va)</span>
+                        <span>Costos de Delivery</span>
                         <span>{selectedOrder.shipping > 0 ? fmt(selectedOrder.shipping) : 'Gratis'}</span>
                       </div>
                     )}
