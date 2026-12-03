@@ -166,6 +166,10 @@ export default function App() {
   const isAdminRef = useRef(isAdmin);
   useEffect(() => {
     isAdminRef.current = isAdmin;
+    // El admin recibe aviso de pedidos nuevos: se pide el permiso cuando
+    // pasa a ser admin (llega ahí despues de iniciar sesion, o sea con
+    // interaccion previa en la pagina).
+    if (isAdmin) void requestNotificationPermission();
   }, [isAdmin]);
 
   // Pedido activo del cliente, para seguirlo en vivo (docId de Firestore).
@@ -814,6 +818,13 @@ export default function App() {
       try { localStorage.setItem('origenes_active_order_id', created.id); } catch (e) { /* almacenamiento no disponible */ }
       setActiveOrderDocId(created.id);
       playChime();
+
+      // Se pide el permiso de notificaciones ACA y no al arrancar la app:
+      // los navegadores ignoran el pedido si no hubo un gesto del usuario, y
+      // este es el momento en que al cliente le sirve (seguir su pedido).
+      // Sin esta llamada, showNotification cortaba en seco y las
+      // notificaciones no se mostraban nunca.
+      void requestNotificationPermission();
 
       fetch('/api/facturador/report-sale', {
         method: 'POST',

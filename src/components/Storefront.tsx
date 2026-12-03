@@ -1286,7 +1286,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
       return;
     }
     if (deliveryMode === 'envio' && !addressStreet.trim()) {
-      setFormError('Por favor, ingresá la dirección exacta de despacho (Ubicación obligatoria para Pedidos Va).');
+      setFormError('Por favor, ingresá la dirección exacta de despacho (Ubicación obligatoria para Lo retiras o va).');
       return;
     }
 
@@ -1773,7 +1773,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                         Nos ampliamos tanto <br />&iexcl;que llegamos a tu casa!
                       </h4>
                       <p className="text-[11px] text-blue-500 bg-white/95 px-2 py-0.5 mt-1 rounded-md font-bold w-fit shadow">
-                        Hacé tu pedido y te lo enviamos por <b>Pedidos Va 🛵</b>
+                        Hacé tu pedido y te lo enviamos por <b>Lo retiras o va 🛵</b>
                       </p>
                     </m.div>
                   )}
@@ -1790,7 +1790,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                         RAPIDÍSIMO
                       </span>
                       <h4 className="text-xl font-extrabold leading-tight text-white animate-pulse">
-                        ¿Retirás en el local o preferís que te lo llevemos con Pedidos Va?
+                        ¿Retirás en el local o preferís que te lo llevemos con Lo retiras o va?
                       </h4>
                       <p className="text-xs text-slate-200 mt-1 mb-2">
                         Pedí de forma online por la app y retirá sin hacer filas ni esperar.
@@ -2021,7 +2021,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                 <div>
                   <h5 className="text-[12.5px] font-bold text-slate-800 leading-tight">Pedidos ultra-rápidos</h5>
                   <p className="text-[10px] text-slate-500 font-medium mt-0.5 leading-relaxed">
-                    Preparación instantánea en tienda o envíos express con el sello exclusivo Pedidos Va.
+                    Preparación instantánea en tienda o envíos express con el sello exclusivo Lo retiras o va.
                   </p>
                 </div>
               </div>
@@ -2234,7 +2234,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                       deliveryMode === 'envio' ? 'bg-blue-600 text-white' : 'text-slate-600'
                     }`}
                   >
-                    Pedidos Va 🛵
+                    Lo retiras o va 🛵
                   </button>
                 </div>
               </div>
@@ -2871,7 +2871,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                         🏪 RETIRO LOCAL
                       </button>
 
-                      {/* Pedidos Va red styled */}
+                      {/* Lo retiras o va red styled */}
                       <button 
                         onClick={() => setDeliveryMode('envio')}
                         className={`py-2.5 text-xs font-black rounded-lg transition-all flex items-center justify-center gap-1.5 ${
@@ -3814,7 +3814,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                       <div className="border-t border-slate-200/50 pt-2">
                         <span className="text-[8.5px] font-black text-slate-500 uppercase tracking-wider block mb-0.5">Modalidad</span>
                         <p className="font-bold text-slate-800 font-sans">
-                          {deliveryMode === 'envio' ? '🛵 Pedidos Va (Envío a domicilio)' : '🏪 Retiro por local'}
+                          {deliveryMode === 'envio' ? '🛵 Lo retiras o va (Envío a domicilio)' : '🏪 Retiro por local'}
                         </p>
                         {deliveryMode === 'envio' && (
                           <p className="text-[10.5px] text-slate-500 font-semibold mt-0.5 leading-relaxed"><b>Dirección:</b> {customerLocation}</p>
@@ -4475,7 +4475,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                 <div className="flex justify-between items-center py-2 text-xs flex-wrap gap-1">
                   <span className="text-slate-500 font-bold uppercase">Modalidad</span>
                   <span className="font-extrabold text-slate-800">
-                    {liveOrder.delivery === 'envio' ? '🛵 Delivery (Pedidos Va)' : '🏪 Retiro por local'}
+                    {liveOrder.delivery === 'envio' ? '🛵 Delivery (Lo retiras o va)' : '🏪 Retiro por local'}
                   </span>
                 </div>
                 {liveOrder.customerLocation && (

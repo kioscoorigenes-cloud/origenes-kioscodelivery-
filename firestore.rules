@@ -122,8 +122,9 @@ service cloud.firestore {
       allow update: if isAdmin() &&
                     isValidOrder(request.resource.data) &&
                     hasOnlyOrderFields(request.resource.data);
-      // RULES-01: super-admins pueden eliminar órdenes canceladas/de prueba
-      allow delete: if isSuperAdmin();
+      // Los pedidos no se borran: son el registro contable del negocio.
+      // La baja de datos personales se resuelve anonimizando, no borrando.
+      allow delete: if false;
     }
 
     match /banners/{bannerId} {
@@ -210,8 +211,13 @@ service cloud.firestore {
 
     // DATA-03: precios flaggeados para revisión admin
     match /priceFlagged/{productId} {
+      allow read, write: if isAdmin();
+    }
 
-    // PERF-05: overrides y blocklist para matching de precios
+    // PERF-05: overrides y blocklist para matching de precios.
+    // Van al mismo nivel que el resto: antes quedaban anidados dentro de
+    // /priceFlagged/{id}, con lo que las colecciones reales no tenían regla
+    // y caían en el catch-all deny.
     match /priceOverrides/{overrideId} {
       allow read: if isAdmin();
       allow write: if isSuperAdmin();
@@ -221,10 +227,6 @@ service cloud.firestore {
       allow read: if isAdmin();
       allow write: if isSuperAdmin();
     }
-      allow read, write: if isAdmin();
-    }
-
-    // PERF-05: overrides y blocklist para matching de precios
 
   }
 }

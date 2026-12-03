@@ -34,7 +34,7 @@ const SLIDES = [
     tint: '#EAF1FE',
     eyebrow: 'Paso 3',
     title: 'Retiralo o te lo llevamos',
-    body: 'Elegí retiro en el local sin fila, o envío a domicilio con Pedidos Va 🛵. Confirmás y listo.',
+    body: 'Elegí retiro en el local sin fila, o envío a domicilio con Lo retiras o va 🛵. Confirmás y listo.',
   },
 ];
 
