@@ -51,7 +51,9 @@ service cloud.firestore {
              p.inStock is bool &&
              (p.get('featured', false) is bool) &&
              (p.get('neww', false) is bool) &&
-             (p.get('image', null) == null || p.image is string);
+             (p.get('image', null) == null || p.image is string) &&
+             (p.get('manualStockOverride', false) is bool) &&
+             (p.get('manualStockOverrideAt', '') is string);
     }
 
      // Whitelist of the only fields an order document may ever contain.

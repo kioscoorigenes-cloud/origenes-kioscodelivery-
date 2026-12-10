@@ -22,6 +22,10 @@ export interface Product {
   taxId?: number;
   /** Porcentaje de impuesto (ej. 21 para IVA 21%) */
   taxPct?: number;
+  /** true = el admin cambió el stock manualmente; el sync no lo pisa */
+  manualStockOverride?: boolean;
+  /** Timestamp ISO del último cambio manual de stock */
+  manualStockOverrideAt?: string;
 }
 
 export interface OrderItem {

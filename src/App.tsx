@@ -72,6 +72,9 @@ function sanitizeProductForWrite(p: Product | Record<string, any>) {  // CQ-02: 
     clean.codigoFacturador = String(p.codigoFacturador).slice(0, 100);
   if (p.barcode != null && String(p.barcode).trim() !== '')
     clean.barcode = String(p.barcode).slice(0, 50);
+  if (p.manualStockOverride != null) clean.manualStockOverride = Boolean(p.manualStockOverride);
+  if (p.manualStockOverrideAt != null && typeof p.manualStockOverrideAt === 'string')
+    clean.manualStockOverrideAt = p.manualStockOverrideAt.slice(0, 30);
   return clean;
 }
 

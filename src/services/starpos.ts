@@ -943,6 +943,11 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
       );
 
       if (matchedProduct) {
+        // Respetar cambios manuales de stock del admin
+        if ((matchedProduct as any).manualStockOverride === true) {
+          result.logs.push(`   ⏭️ "${matchedProduct.name}" tiene stock manual — se omite sync`);
+          continue;
+        }
         const nextStock = Math.max(0, Number(qty));
         const nextInStock = nextStock > LOW_STOCK_THRESHOLD;
 
@@ -1663,9 +1668,13 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
       // Si no tiene categoría, intentar asignarla automáticamente por nombre
       // Usar set+merge en vez de update para no fallar si el doc no existe aún
       // IMPORTANTE: si tiene stockQty local (ventas descontaron), respetar ese dato sobre el booleano de StarPOS
-      const hasLocalStockQty = typeof (fp as any).stockQty === 'number';
-      const resolvedStock = hasLocalStockQty ? (typeof fp.inStock === 'boolean' ? fp.inStock : false) : match.inStock;
-      const updateData: Record<string, any> = { price: starposPrice, inStock: resolvedStock };
+      const hasManualOverride = (fp as any).manualStockOverride === true;
+      const updateData: Record<string, any> = { price: starposPrice };
+      if (!hasManualOverride) {
+        const hasLocalStockQty = typeof (fp as any).stockQty === 'number';
+        const resolvedStock = hasLocalStockQty ? (typeof fp.inStock === 'boolean' ? fp.inStock : false) : match.inStock;
+        updateData.inStock = resolvedStock;
+      }
       if (!fp.cat) {
         const guessed = guessCategoryFromName(fp.name);
         if (guessed) updateData.cat = guessed;

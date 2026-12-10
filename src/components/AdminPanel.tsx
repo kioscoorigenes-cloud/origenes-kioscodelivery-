@@ -1151,8 +1151,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   // Toggle in stock / out of stock instantly from list view
   const quickToggleStock = (p: Product) => {
-    onUpdateProduct({ ...p, inStock: !p.inStock });
-    showToast(p.inStock ? `${p.name} pausado (Sin Stock)` : `${p.name} reactivado`);
+    onUpdateProduct({ ...p, inStock: !p.inStock, manualStockOverride: true, manualStockOverrideAt: new Date().toISOString() });
+    showToast(p.inStock ? `${p.name} pausado (Sin Stock) — sync no lo pisará` : `${p.name} reactivado — sync no lo pisará`);
+  };
+
+  const releaseStockOverride = (p: Product) => {
+    onUpdateProduct({ ...p, manualStockOverride: false });
+    showToast(`${p.name}: stock vuelve a sincronizarse con StarPOS`);
   };
 
   // Setup edit form
@@ -1461,6 +1466,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       cat: formCat,
       desc: formDesc.trim(),
       inStock: formInStock,
+      ...(editingProduct && editingProduct.inStock !== formInStock ? { manualStockOverride: true, manualStockOverrideAt: new Date().toISOString() } : {}),
       ...(formImage.trim() ? { image: formImage.trim() } : {}),
       ...(formCodigoFacturador.trim() ? { codigoFacturador: formCodigoFacturador.trim() } : {}),
       ...(formBarcode.trim() ? { barcode: formBarcode.trim() } : {}),
