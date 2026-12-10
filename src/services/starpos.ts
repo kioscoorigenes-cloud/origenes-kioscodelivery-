@@ -943,25 +943,31 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
       );
 
       if (matchedProduct) {
-        // Respetar cambios manuales de stock del admin
-        if ((matchedProduct as any).manualStockOverride === true) {
-          result.logs.push(`   ⏭️ "${matchedProduct.name}" tiene stock manual — se omite sync`);
-          continue;
-        }
         const nextStock = Math.max(0, Number(qty));
         const nextInStock = nextStock > LOW_STOCK_THRESHOLD;
 
+        // Respetar cambios manuales del admin ("sin stock"),
+        // PERO si StarPOS reporta stock de nuevo → reactivar y limpiar el override
+        if ((matchedProduct as any).manualStockOverride === true && !nextInStock) {
+          result.logs.push(`   ⏭️ "${matchedProduct.name}" tiene stock manual y StarPOS sin stock — se omite sync`);
+          continue;
+        }
+
+        const updatePayload: Record<string, any> = {
+          stockQty: nextStock,
+          inStock: nextInStock,
+        };
+        // Si tenía override manual pero StarPOS ahora tiene stock → limpiar override
+        if ((matchedProduct as any).manualStockOverride === true && nextInStock) {
+          updatePayload.manualStockOverride = false;
+          result.logs.push(`   🔄 "${matchedProduct.name}" repuesto en StarPOS — se reactiva y limpia override`);
+        }
+
         if (adminDb) {
-          await adminDb.collection('products').doc(matchedProduct.id.toString()).update({
-            stockQty: nextStock,
-            inStock: nextInStock,
-          });
+          await adminDb.collection('products').doc(matchedProduct.id.toString()).update(updatePayload);
         } else {
           const productRef = doc(db, 'products', matchedProduct.id.toString());
-          await updateDoc(productRef, {
-            stockQty: nextStock,
-            inStock: nextInStock,
-          });
+          await updateDoc(productRef, updatePayload);
         }
         updatedCount++;
         result.logs.push(`   -> "${matchedProduct.name}" stock actualizado de forma directa a: ${nextStock}`);
@@ -1669,12 +1675,17 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
       // Usar set+merge en vez de update para no fallar si el doc no existe aún
       // IMPORTANTE: si tiene stockQty local (ventas descontaron), respetar ese dato sobre el booleano de StarPOS
       const hasManualOverride = (fp as any).manualStockOverride === true;
+      const hasLocalStockQty = typeof (fp as any).stockQty === 'number';
+      const resolvedStock = hasLocalStockQty ? (typeof fp.inStock === 'boolean' ? fp.inStock : false) : match.inStock;
       const updateData: Record<string, any> = { price: starposPrice };
-      if (!hasManualOverride) {
-        const hasLocalStockQty = typeof (fp as any).stockQty === 'number';
-        const resolvedStock = hasLocalStockQty ? (typeof fp.inStock === 'boolean' ? fp.inStock : false) : match.inStock;
+      if (hasManualOverride && match.inStock) {
+        // StarPOS tiene stock de nuevo → reactivar y limpiar override
+        updateData.inStock = true;
+        updateData.manualStockOverride = false;
+      } else if (!hasManualOverride) {
         updateData.inStock = resolvedStock;
       }
+      // Si tiene override y StarPOS no tiene stock → no tocar inStock (queda como el admin lo puso)
       if (!fp.cat) {
         const guessed = guessCategoryFromName(fp.name);
         if (guessed) updateData.cat = guessed;
