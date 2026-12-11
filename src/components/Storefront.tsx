@@ -557,6 +557,13 @@ export const Storefront: React.FC<StorefrontProps> = ({
   const [storeFormImage, setStoreFormImage] = useState<string>('');
   const [storeFormInStock, setStoreFormInStock] = useState<boolean>(true);
   const [isGeneratingLogo, setIsGeneratingLogo] = useState<boolean>(false);
+  // Helper: imagen valida = URL http(s) o data:image
+  const hasValidImage = (img: string | undefined): boolean => {
+    if (!img || !img.trim()) return false;
+    const t = img.trim();
+    return t.startsWith('http://') || t.startsWith('https://') || t.startsWith('data:image');
+  };
+
   const [directFormValidationError, setDirectFormValidationError] = useState<string>('');
 
   // Quick inline add states for specific tabs
@@ -1965,7 +1972,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                           style={{ backgroundColor: CAT_BG[p.cat] || '#f1f5f9' }}
                           className="h-24 w-full rounded-lg flex flex-col items-center justify-center gap-1 font-black mb-2 relative overflow-hidden"
                         >
-                          {p.image ? (
+                          {hasValidImage(p.image) ? (
                             <img 
                               src={p.image} 
                               alt={p.name} 
@@ -2043,7 +2050,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                         style={{ backgroundColor: CAT_BG[p.cat] || '#f1f5f9' }}
                         className="w-12 h-12 rounded-lg flex flex-col items-center justify-center shrink-0 font-bold overflow-hidden relative"
                       >
-                        {p.image ? (
+                        {hasValidImage(p.image) ? (
                           <img 
                             src={p.image} 
                             alt={p.name} 
@@ -2297,7 +2304,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                             className={`flex items-center gap-3.5 px-3 hover:bg-[#FAFAF8]/50 cursor-pointer transition-colors relative border-b border-[#F0F0E8] ${!ok ? 'opacity-80 bg-[#FAFAF8]/30' : ''}`}
                           >
                             <div style={{ backgroundColor: CAT_BG[p.cat] || '#f1f5f9' }} className="w-14 h-14 rounded-xl flex flex-col items-center justify-center shrink-0 font-black relative shadow-inner overflow-hidden">
-                              {p.image ? <img src={p.image} alt={p.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" loading="lazy" onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = getFallbackStoreImage(p.name, p.brand, p.cat); }} /> : <span className="text-xl opacity-35">{(p.name || '?')[0].toUpperCase()}</span>}
+                              {hasValidImage(p.image) ? <img src={p.image} alt={p.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = getFallbackStoreImage(p.name, p.brand, p.cat); }} /> : <span className="text-xl opacity-35">{(p.name || '?')[0].toUpperCase()}</span>}
                             </div>
                             <div className="flex-1 min-w-0 pr-2">
                               <h4 className="text-sm font-bold text-[#1A1A1A] leading-tight truncate">{p.name}</h4>
@@ -2327,7 +2334,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                           className={`flex items-center gap-3.5 px-3 hover:bg-[#FAFAF8]/50 cursor-pointer transition-colors relative border-b border-[#F0F0E8] ${!ok ? 'opacity-80 bg-[#FAFAF8]/30' : ''}`}
                         >
                           <div style={{ backgroundColor: CAT_BG[p.cat] || '#f1f5f9' }} className="w-14 h-14 rounded-xl flex flex-col items-center justify-center shrink-0 font-black relative shadow-inner overflow-hidden">
-                            {p.image ? <img src={p.image} alt={p.name} className="w-full h-full object-cover animate-fade-in" referrerPolicy="no-referrer" loading="lazy" onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = getFallbackStoreImage(p.name, p.brand, p.cat); }} /> : (
+                            {hasValidImage(p.image) ? <img src={p.image} alt={p.name} className="w-full h-full object-cover animate-fade-in" referrerPolicy="no-referrer" onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = getFallbackStoreImage(p.name, p.brand, p.cat); }} /> : (
                               <>
                                 <span className="text-xl opacity-35">{(p.name || '?')[0].toUpperCase()}</span>
                                 <span className="text-[7px] tracking-wider text-[#8B8B80] uppercase absolute bottom-1 leading-none">{CAT_ABBR[p.cat] || 'PRD'}</span>
@@ -2557,7 +2564,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                           style={{ backgroundColor: CAT_BG[p.cat] || '#f1f5f9' }}
                           className="w-12 h-12 rounded-lg flex flex-col items-center justify-center shrink-0 font-bold relative overflow-hidden"
                         >
-                          {p.image ? (
+                          {hasValidImage(p.image) ? (
                             <img 
                               src={p.image} 
                               alt={p.name} 
@@ -2792,7 +2799,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                                 style={{ backgroundColor: bg }}
                                 className="w-full aspect-square rounded-lg flex items-center justify-center overflow-hidden mb-2 shadow-inner shrink-0 relative"
                               >
-                                {p.image ? (
+                                {hasValidImage(p.image) ? (
                                   <img 
                                     src={p.image} 
                                     alt={p.name} 
@@ -3193,7 +3200,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                             style={{ backgroundColor: CAT_BG[p.cat] || '#e2e8f0' }}
                             className="h-14 w-full rounded flex items-center justify-center text-lg font-black text-[#8B8B80]/40 relative mb-1.5 overflow-hidden"
                           >
-                            {p.image ? (
+                            {hasValidImage(p.image) ? (
                               <img 
                                 src={p.image} 
                                 alt={p.name} 
@@ -5094,7 +5101,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
         style={{ backgroundColor: bg }}
         className="w-12 h-12 rounded-xl flex items-center justify-center shrink-0 font-black text-[#1A1A1A] text-base overflow-hidden relative"
       >
-        {p.image ? (
+        {hasValidImage(p.image) ? (
           <img 
             src={p.image} 
             alt={p.name} 
