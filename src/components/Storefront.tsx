@@ -1930,7 +1930,6 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                 </div>
               </div>
               )}
-              </div>
 
               {/* FRESH NEW INFLOWS */}
               <div>
