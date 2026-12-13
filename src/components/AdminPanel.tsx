@@ -245,6 +245,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [formSku, setFormSku] = useState<string>('');
   const [formStockQty, setFormStockQty] = useState<string>('');
   const [showBarcodeCamera, setShowBarcodeCamera] = useState<boolean>(false);
+  const [quickScanMode, setQuickScanMode] = useState<boolean>(false);
+  const [quickScanProduct, setQuickScanProduct] = useState<Product | null>(null);
+  const [quickScanPrice, setQuickScanPrice] = useState<string>('');
+  const [quickScanStock, setQuickScanStock] = useState<boolean>(true);
+  const [quickScanHistory, setQuickScanHistory] = useState<{name: string, oldPrice: number, newPrice: number}[]>([]);
 
   // Modal Deletion & Facturador connection states
   const [productToDelete, setProductToDelete] = useState<Product | null>(null);
@@ -1206,10 +1211,51 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const existing = products.find(p => p.barcode === trimmed || p.codigoFacturador === trimmed);
     if (existing) {
       populateEditForm(existing);
-      showToast(`Producto encontrado: ${existing.name}`);
+      showToast(`⚠️ Ya existe: "${existing.name}" — editá precio o datos acá`);
     } else {
-      showToast('Código nuevo — completá los datos del producto');
+      // Producto nuevo: abrir formulario de alta con barcode pre-cargado
+      resetFormState();
+      setFormBarcode(trimmed);
+      setShowingAddForm(true);
+      setEditingProduct(null);
+      showToast('📦 Código nuevo — completá los datos del producto');
     }
+  };
+
+  // Handler para el modo scanner rápido
+  const handleQuickScan = (code: string) => {
+    const trimmed = code.trim();
+    if (!trimmed) return;
+    const existing = products.find(p => p.barcode === trimmed || p.codigoFacturador === trimmed);
+    if (existing) {
+      setQuickScanProduct(existing);
+      setQuickScanPrice(String(existing.price));
+      setQuickScanStock(existing.inStock);
+      showToast(`✅ ${existing.name}`);
+    } else {
+      setQuickScanProduct(null);
+      showToast('❌ Producto no encontrado con ese código');
+    }
+  };
+
+  const handleQuickScanSave = () => {
+    if (!quickScanProduct) return;
+    const newPrice = parseFloat(quickScanPrice);
+    if (isNaN(newPrice) || newPrice <= 0) {
+      showToast('⚠️ Precio inválido');
+      return;
+    }
+    const oldPrice = quickScanProduct.price;
+    onUpdateProduct({
+      ...quickScanProduct,
+      price: newPrice,
+      inStock: quickScanStock,
+      ...(quickScanProduct.inStock !== quickScanStock ? { manualStockOverride: true, manualStockOverrideAt: new Date().toISOString() } : {}),
+    });
+    setQuickScanHistory(prev => [{ name: quickScanProduct.name, oldPrice, newPrice }, ...prev].slice(0, 20));
+    showToast(`✅ ${quickScanProduct.name}: $${oldPrice.toLocaleString()} → $${newPrice.toLocaleString()}`);
+    setQuickScanProduct(null);
+    setQuickScanPrice('');
   };
 
   // Cámara para escanear código de barras (celular)
@@ -1283,6 +1329,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         const code = buffer;
         buffer = '';
         // Buscar producto y abrir en edición
+        // Si está en modo scanner rápido, usar ese flujo
+        if (quickScanMode) {
+          handleQuickScan(code);
+          return;
+        }
         const found = products.find(p => p.barcode === code || p.codigoFacturador === code);
         if (found) {
           setCurrentTab('productos');
@@ -1313,7 +1364,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [products]);
+  }, [products, quickScanMode]);
 
   // Foto propia desde el dispositivo: comprime y sube a Firebase Storage.
   // Si Storage no esta disponible, guarda la foto comprimida dentro del
@@ -1481,6 +1532,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       });
       showToast('Producto actualizado con éxito');
     } else {
+      // Verificar si ya existe un producto con el mismo código de barras para evitar duplicados
+      const bc = formBarcode.trim();
+      if (bc) {
+        const dup = products.find(p => p.barcode === bc || p.codigoFacturador === bc);
+        if (dup) {
+          const confirmar = window.confirm(
+            `⚠️ Ya existe un producto con este código de barras:
+
+"${dup.name}" (ID: ${dup.id})
+
+¿Querés editar ese producto en vez de crear uno nuevo?`
+          );
+          if (confirmar) {
+            populateEditForm(dup);
+            return;
+          }
+          // Si dice que no, no creamos duplicado — cancelamos
+          showToast('Creación cancelada — editá el producto existente para cambiar precio u otros datos');
+          return;
+        }
+      }
       onAddProduct(dataPayload);
       showToast('Producto creado con éxito');
     }
@@ -2762,6 +2834,12 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                     )}
                   </div>
 
+                  <button 
+                    onClick={() => setQuickScanMode(true)}
+                    className="bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-xs px-3 py-2.5 rounded-xl flex items-center gap-1.5 shadow-md shrink-0"
+                  >
+                    📷 Scanner
+                  </button>
                   <button 
                     onClick={() => {
                       resetFormState();
@@ -4352,6 +4430,128 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
 
       {/* ADMIN DRAWER FORM FOR ADDING / EDITING PRODUCTS */}
       <AnimatePresence>
+        {/* MODO SCANNER RÁPIDO */}
+        {quickScanMode && (
+          <div className="fixed inset-0 bg-black/60 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+            <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-2xl max-h-[90vh] overflow-y-auto">
+              {/* Header */}
+              <div className="bg-blue-600 text-white p-4 rounded-t-2xl flex items-center justify-between">
+                <div>
+                  <h3 className="font-extrabold text-lg">📷 Scanner Rápido</h3>
+                  <p className="text-xs text-blue-100">Escaneá productos para actualizar precios</p>
+                </div>
+                <button 
+                  onClick={() => { setQuickScanMode(false); setQuickScanProduct(null); setQuickScanHistory([]); }}
+                  className="bg-white/20 hover:bg-white/30 w-8 h-8 rounded-full flex items-center justify-center"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="p-4 space-y-4">
+                {/* Input manual de barcode */}
+                <div className="flex gap-2">
+                  <input 
+                    type="text"
+                    placeholder="Código de barras..."
+                    className="flex-1 border border-slate-300 rounded-lg px-3 py-2.5 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                    autoFocus
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        handleQuickScan((e.target as HTMLInputElement).value);
+                        (e.target as HTMLInputElement).value = '';
+                      }
+                    }}
+                  />
+                  <button
+                    onClick={() => {
+                      const input = document.querySelector('#quick-scan-input') as HTMLInputElement;
+                      if (input?.value) { handleQuickScan(input.value); input.value = ''; }
+                    }}
+                    className="bg-blue-600 text-white px-4 rounded-lg font-bold text-sm"
+                  >
+                    Buscar
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-slate-400 text-center">
+                  💡 También podés usar el lector USB/Bluetooth — escaneá directamente
+                </p>
+
+                {/* Producto encontrado */}
+                {quickScanProduct && (
+                  <div className="border-2 border-blue-500 rounded-xl p-4 bg-blue-50 space-y-3">
+                    <div className="flex items-center gap-3">
+                      {quickScanProduct.image ? (
+                        <img src={quickScanProduct.image} alt="" className="w-14 h-14 rounded-lg object-cover border" />
+                      ) : (
+                        <div className="w-14 h-14 rounded-lg bg-slate-200 flex items-center justify-center text-2xl font-bold text-slate-400">
+                          {(quickScanProduct.name || '?')[0]}
+                        </div>
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <h4 className="font-bold text-sm text-slate-800 truncate">{quickScanProduct.name}</h4>
+                        <p className="text-xs text-slate-500">{quickScanProduct.brand}</p>
+                        <p className="text-xs text-slate-400 font-mono">Barcode: {quickScanProduct.barcode || quickScanProduct.codigoFacturador || '-'}</p>
+                      </div>
+                    </div>
+
+                    {/* Precio */}
+                    <div>
+                      <label className="text-xs font-bold text-slate-600 mb-1 block">Precio actual: ${quickScanProduct.price.toLocaleString()}</label>
+                      <div className="flex gap-2 items-center">
+                        <span className="text-lg font-bold text-slate-400">$</span>
+                        <input
+                          type="number"
+                          value={quickScanPrice}
+                          onChange={(e) => setQuickScanPrice(e.target.value)}
+                          className="flex-1 border-2 border-blue-300 rounded-lg px-3 py-2.5 text-lg font-extrabold focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                          onKeyDown={(e) => { if (e.key === 'Enter') handleQuickScanSave(); }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Stock toggle */}
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-bold text-slate-700">En Stock</span>
+                      <button
+                        onClick={() => setQuickScanStock(!quickScanStock)}
+                        className={`w-12 h-6 rounded-full transition-colors ${quickScanStock ? 'bg-green-500' : 'bg-red-400'}`}
+                      >
+                        <div className={`w-5 h-5 bg-white rounded-full shadow transition-transform ${quickScanStock ? 'translate-x-6' : 'translate-x-0.5'}`} />
+                      </button>
+                    </div>
+
+                    {/* Guardar */}
+                    <button
+                      onClick={handleQuickScanSave}
+                      className="w-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold py-3 rounded-xl text-sm shadow-lg active:scale-95 transition-transform"
+                    >
+                      ✅ Guardar y escanear siguiente
+                    </button>
+                  </div>
+                )}
+
+                {/* Historial de cambios */}
+                {quickScanHistory.length > 0 && (
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-500 mb-2">Últimos cambios ({quickScanHistory.length})</h4>
+                    <div className="space-y-1 max-h-40 overflow-y-auto">
+                      {quickScanHistory.map((h, i) => (
+                        <div key={i} className="flex items-center justify-between bg-slate-50 rounded-lg px-3 py-1.5 text-xs">
+                          <span className="font-medium text-slate-700 truncate flex-1">{h.name}</span>
+                          <span className="text-slate-400 line-through ml-2">${h.oldPrice.toLocaleString()}</span>
+                          <span className="font-bold text-blue-600 ml-2">${h.newPrice.toLocaleString()}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
         {showingAddForm && (
           <Modal
             id="admin-product-drawer-wrapper"

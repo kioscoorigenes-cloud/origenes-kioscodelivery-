@@ -7,7 +7,7 @@ import {
   Trash2, Plus, Minus, ArrowRight, ArrowLeft, ChevronRight, CheckCircle2,
   Clock, Sparkles, Star, FastForward, HelpCircle, User, X, WifiOff, Download, Smartphone, ClipboardList, RotateCcw
 } from 'lucide-react';
-import { collection, query, where, orderBy, limit, getDocs, doc, getDoc, setDoc } from 'firebase/firestore';
+import { collection, getDocs, doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { ProductRow } from './ProductRow';
 import { BottomNav, pathToTab, tabToPath } from './BottomNav';
@@ -237,33 +237,20 @@ export const Storefront: React.FC<StorefrontProps> = ({
         });
         const inMemoryIds = new Set(inMemoryResults.map(p => p.id));
 
-        // Complementar con Firestore prefix search para productos no cargados en memoria
+        // Buscar en TODOS los productos de Firestore (no solo los cargados en memoria)
+        // para que búsquedas como "pepsi" encuentren "GASEOSA PEPSI 2.25L" etc.
         const baseCol = collection(db, 'products');
-        let q;
-        if (currentCat !== 'all' && currentCat !== 'favorites') {
-          q = query(
-            baseCol,
-            where('cat', '==', currentCat),
-            where('name_lower', '>=', lowerTerm),
-            where('name_lower', '<=', lowerTerm + '\uf8ff'),
-            orderBy('name_lower'),
-            limit(100)
-          );
-        } else {
-          q = query(
-            baseCol,
-            where('name_lower', '>=', lowerTerm),
-            where('name_lower', '<=', lowerTerm + '\uf8ff'),
-            orderBy('name_lower'),
-            limit(100)
-          );
-        }
-
-        const snapshot = await getDocs(q);
+        const snapshot = await getDocs(baseCol);
         const firestoreResults: Product[] = [];
         snapshot.forEach(docSnap => {
           const p = docSnap.data() as Product;
-          if (!HIDDEN_CATS.has(p.cat) && !inMemoryIds.has(p.id)) firestoreResults.push(p);
+          if (HIDDEN_CATS.has(p.cat)) return;
+          if (inMemoryIds.has(p.id)) return;
+          if (currentCat !== 'all' && currentCat !== 'favorites' && p.cat !== currentCat) return;
+          const pName = (p.name_lower || p.name?.toLowerCase() || '');
+          if (searchWords.every(w => pName.includes(w))) {
+            firestoreResults.push(p);
+          }
         });
 
         // Combinar: in-memory primero (m\u00e1s relevantes), luego Firestore extras
@@ -816,16 +803,9 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
     setShowInstallBanner(false);
   };
 
-  // Active slide index for welcome banner
-  const [slideIdx, setSlideIdx] = useState<number>(0);
+  // Single welcome banner (no carousel)
 
-  // Auto-rotating slider effect
-  React.useEffect(() => {
-    const timer = setInterval(() => {
-      setSlideIdx((prev) => (prev + 1) % 3);
-    }, 5000);
-    return () => clearInterval(timer);
-  }, []);
+
 
   // Format currency helpers
   const fmt = (n: number) => {
@@ -1764,39 +1744,8 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
             >
               {/* BRAND CAMPAIGN CAROUSEL */}
               <div className="relative h-44 rounded-2xl overflow-hidden shadow-md text-white bg-gradient-to-tr from-[#1E3A5F] via-[#2D5A8A] to-[#4A7AB5]">
-                <AnimatePresence mode="wait">
-                  {slideIdx === 0 && (
-                    <m.div 
-                      key="slide0"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      className="absolute inset-0 bg-gradient-to-tr from-[#1E3A5F] via-[#2D5A8A] to-[#4A7AB5] p-5 flex flex-col justify-end"
-                    >
-                      <span className="inline-flex bg-white/20 text-[9px] font-black tracking-widest text-white uppercase px-2 py-0.5 rounded-md mb-2 w-fit backdrop-blur">
-                        Novedad
-                      </span>
-                      <h4 className="text-xl font-extrabold leading-tight text-white mb-1">
-                        Nos ampliamos tanto <br />&iexcl;que llegamos a tu casa!
-                      </h4>
-                      <p className="text-[11px] text-white/900 bg-white/95 px-2 py-0.5 mt-1 rounded-md font-bold w-fit shadow">
-                        Hacé tu pedido y te lo enviamos por <b>Lo retiras o va 🛵</b>
-                      </p>
-                    </m.div>
-                  )}
-
-                  {slideIdx === 1 && (
-                    <m.div 
-                      key="slide1"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      className="absolute inset-0 bg-gradient-to-tr from-[#0F1A2E] via-[#1E3A5F] to-[#2D5A8A] p-5 flex flex-col justify-end"
-                    >
-                      <span className="inline-flex bg-[#1E3A5F]/50/80 text-[9px] font-black tracking-widest text-black px-2 py-0.5 rounded-md mb-2 w-fit">
-                        RAPIDÍSIMO
-                      </span>
-                      <h4 className="text-xl font-extrabold leading-tight text-white animate-pulse">
+                <div className="absolute inset-0 bg-gradient-to-tr from-[#0F1A2E] via-[#1E3A5F] to-[#2D5A8A] p-5 flex flex-col justify-end">
+                      <h4 className="text-xl font-extrabold leading-tight text-white">
                         ¿Retirás en el local o preferís que te lo llevemos con Lo retiras o va?
                       </h4>
                       <p className="text-xs text-white/70 mt-1 mb-2">
@@ -1808,44 +1757,6 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                       >
                         Programar retiro ahora →
                       </button>
-                    </m.div>
-                  )}
-
-                  {slideIdx === 2 && (
-                    <m.div 
-                      key="slide2"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      className="absolute inset-0 bg-gradient-to-tr from-[#1E3A5F] to-[#2D5A8A] p-5 flex flex-col justify-end"
-                    >
-                      <span className="inline-flex bg-white/20 text-[9px] font-black tracking-widest text-white uppercase px-2 py-0.5 rounded-md mb-2 w-fit backdrop-blur">
-                        Ahorro total
-                      </span>
-                      <h4 className="text-xl font-extrabold leading-tight text-white mb-1">
-                        Combos Económicos
-                      </h4>
-                      <p className="text-xs text-white/80 max-w-[280px]">
-                        Elegí nuestros combos prearmados diseñados especialmente para rendir más.
-                      </p>
-                      <button 
-                        onClick={() => setCurrentTab('combos')}
-                        className="bg-white text-[#1E3A5F] text-[10px] font-bold mt-2.5 px-3 py-1.5 rounded-lg w-fit shadow"
-                      >
-                        Ver Combos 🎁
-                      </button>
-                    </m.div>
-                  )}
-                </AnimatePresence>
-
-                {/* Slider indicators */}
-                <div className="absolute bottom-3 right-4 flex gap-1.5">
-                  {[0, 1, 2].map((i) => (
-                    <span 
-                      key={i} 
-                      className={`w-1.5 h-1.5 rounded-full transition-all ${i === slideIdx ? 'bg-white w-4' : 'bg-white/40'}`}
-                    />
-                  ))}
                 </div>
               </div>
 
@@ -1858,12 +1769,12 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                   className="bg-white p-3.5 rounded-xl border border-[#E8E8E0] shadow-sm flex flex-col justify-between hover:border-[#1E3A5F] cursor-pointer transition-all hover:shadow duration-200"
                 >
                   <div className="mb-2">
-                    <span className="text-2xl">🏪</span>
-                    <h5 className="text-[13px] font-bold text-[#1A1A1A] mt-1">Retiro en local</h5>
+                    <span className="text-2xl">🛒</span>
+                    <h5 className="text-[13px] font-bold text-[#1A1A1A] mt-1">Retiro en el local</h5>
                     <p className="text-[10px] text-[#8B8B80] font-medium">Pedí por la app y retirá sin fila ni demoras</p>
                   </div>
                   <span className="text-[10px] font-extrabold text-[#1E3A5F] flex items-center gap-0.5 mt-2">
-                    Iniciar retiro →
+                    Iniciar pedido →
                   </span>
                 </div>
 
@@ -1884,12 +1795,12 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                       </span>
                       <span className="text-[10px] font-black tracking-widest text-white/80 uppercase">LO RETIRAS O VA</span>
                     </div>
-                    <h5 className="text-[13px] font-black mt-2 leading-none">Envío a domicilio</h5>
+                    <h5 className="text-[13px] font-black mt-2 leading-none">🏍️ Envío a domicilio</h5>
                     <p className="text-[10px] text-white/80 mt-1 leading-tight font-medium">Llegamos directo a tu casa en minutos</p>
                   </div>
                   
                   <div className="flex items-center justify-between text-[10px] font-black tracking-wider text-white bg-black/20 px-2 py-1 rounded w-fit z-10">
-                    🛵 Pedir envío
+                    🛵 Pedido con envío
                   </div>
                 </div>
               </div>
@@ -1942,32 +1853,31 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
               </div>
 
               {/* FEATURED OFFERS - "MAS VENDIDOS" SLIDE */} <div className="flex flex-col gap-1.5"> <div className="flex items-center justify-between px-1 mb-1"> <h3 className="text-sm font-extrabold tracking-tight text-[#1A1A1A]">Categorías</h3> </div> <div className="flex gap-2.5 overflow-x-auto pb-1 select-none no-scrollbar"> {CATS.filter(c => c.id !== 'all' && !HIDDEN_CATS.has(c.id)).map((c) => ( <button key={c.id} onClick={() => { setCurrentCat(c.id); setCurrentTab('catalog'); }} className="shrink-0 flex flex-col items-center justify-center gap-1 bg-white border border-[#E8E8E0] rounded-xl px-4 py-2.5 hover:border-[#1E3A5F]/30 hover:text-[#1E3A5F] text-[#333333] text-xs font-bold whitespace-nowrap" > {c.name} </button> ))} </div></div>
+              {/* OFERTAS - se muestra solo cuando haya productos con descuento */}
+              {products.filter(p => p.orig && p.orig > p.price && isInStock(p)).length > 0 && (
               <div>
                 <div className="flex items-center justify-between px-1 mb-2">
                   <h3 className="text-sm font-extrabold tracking-tight text-[#1A1A1A] flex items-center gap-1">
                     <Star size={14} className="text-white/900 fill-[#1E3A5F]" />
-                    Los favoritos más vendidos
+                    🔥 Ofertas
                   </h3>
                   <button onClick={() => setCurrentTab('catalog')} className="text-xs font-bold text-[#1E3A5F] hover:underline">
-                    Ver catálogo
+                    Ver todo
                   </button>
                 </div>
                 
                 <div className="flex gap-3 overflow-x-auto pb-1 select-none no-scrollbar">
-                  {(products.filter(p => p.featured && isInStock(p)).length > 0 ? products.filter(p => p.featured && isInStock(p)) : products.filter(p => isInStock(p)).slice(0, 20)).map(p => {
-                    const discount = p.orig ? Math.round((1 - p.price / p.orig) * 100) : 0;
+                  {products.filter(p => p.orig && p.orig > p.price && isInStock(p)).slice(0, 20).map(p => {
+                    const discount = Math.round((1 - p.price / p.orig!) * 100);
                     return (
                       <div 
                         key={p.id} 
                         onClick={() => openProdModal(p)}
                         className="bg-white rounded-xl border border-[#E8E8E0]/80 hover:border-[#D4D4CC] p-2.5 w-36 flex flex-col justify-between shrink-0 cursor-pointer shadow-sm relative transition-all"
                       >
-                        {discount > 0 && (
-                          <span className="absolute top-2 left-2 bg-[#1E3A5F] text-white text-[9px] font-bold px-1.5 py-0.5 rounded z-10 shadow-sm animate-pulse">
-                            -{discount}%
-                          </span>
-                        )}
-
+                        <span className="absolute top-2 left-2 bg-[#1E3A5F] text-white text-[9px] font-bold px-1.5 py-0.5 rounded z-10 shadow-sm animate-pulse">
+                          -{discount}%
+                        </span>
                         <div 
                           style={{ backgroundColor: CAT_BG[p.cat] || '#f1f5f9' }}
                           className="h-24 w-full rounded-lg flex flex-col items-center justify-center gap-1 font-black mb-2 relative overflow-hidden"
@@ -1993,21 +1903,21 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                             </>
                           )}
                         </div>
-
                         <div className="flex-1 flex flex-col justify-between">
                           <div>
                             <h4 className="text-xs font-bold text-[#1A1A1A] leading-tight line-clamp-2 mb-1">{p.name}</h4>
                             <p className="text-xs text-[#8B8B80] font-medium leading-none mb-2">{p.brand}</p>
                           </div>
-                          
                           <div className="flex items-center justify-between mt-auto">
-                            <span className="text-[13px] font-extrabold text-[#1A1A1A]">{fmt(p.price)}</span>
+                            <div className="flex flex-col">
+                              <span className="text-[9px] text-[#8B8B80] line-through">{fmt(p.orig!)}</span>
+                              <span className="text-[13px] font-extrabold text-[#1E3A5F]">{fmt(p.price)}</span>
+                            </div>
                             <button 
                               onClick={(e) => { e.stopPropagation(); addToCart(p.id); }}
                               aria-label={`Agregar ${p.name} al carrito`}
                               className="w-11 h-11 -m-2 shrink-0 flex items-center justify-center cursor-pointer"
                             >
-                              {/* El glifo mantiene su tamano; el area tactil de 44px la da el boton. */}
                               <span className="bg-[#1E3A5F] hover:bg-[#1E3A5F] text-white w-7 h-7 rounded-full flex items-center justify-center shadow-sm active:scale-90 transition-transform">
                                 <Plus size={14} strokeWidth={3} />
                               </span>
@@ -2019,18 +1929,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                   })}
                 </div>
               </div>
-
-              {/* BRAND ADVERT CAMPAIGN */}
-              <div className="bg-white rounded-2xl border border-[#E8E8E0] p-4 shadow-sm flex items-center gap-3">
-                <div className="bg-[#1E3A5F]/5 text-[#1E3A5F] p-2.5 rounded-xl shrink-0">
-                  <Clock size={22} className="animate-beat" />
-                </div>
-                <div>
-                  <h5 className="text-[12.5px] font-bold text-[#1A1A1A] leading-tight">Pedidos ultra-rápidos</h5>
-                  <p className="text-[10px] text-[#8B8B80] font-medium mt-0.5 leading-relaxed">
-                    Preparación instantánea en tienda o envíos express con el sello exclusivo Lo retiras o va.
-                  </p>
-                </div>
+              )}
               </div>
 
               {/* FRESH NEW INFLOWS */}
