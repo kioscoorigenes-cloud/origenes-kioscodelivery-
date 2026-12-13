@@ -16,6 +16,7 @@ import { PedidosTab } from './PedidosTab';
 import { Product, Order, Combo, Promo, PromoBanner, DeliveryZone, AppUser } from '../types';
 import { orderStatusStep, orderStatusLabel } from '../utils/orderStatus';
 import { playChime } from '../utils/audio';
+import { notifyNewOffers } from '../utils/pushNotifications';
 import { CATS, HIDDEN_CATS, ALCOHOL_CATS, CAT_ABBR, CAT_BG, COMBOS, PROMOS_LIST, getFallbackStoreImage, isDeliveryAvailableNow, inferCategory } from '../data';
 import { DeliveryMapTracker } from './DeliveryMapTracker';
 import { Modal } from './Modal';
@@ -140,6 +141,29 @@ class MapsErrorBoundary extends Component<MapsErrorBoundaryProps, MapsErrorBound
 }
 
 const ENVIO_MINIMO = 3000; // pesos mínimos para realizar un envío
+
+// Horarios de atención del kiosco
+const STORE_HOURS = [
+  { open: 7, close: 14 },   // Mañana: 7:00 - 14:00
+  { open: 17, close: 23 },  // Tarde/Noche: 17:00 - 23:00
+];
+const isStoreOpen = (): boolean => {
+  const now = new Date();
+  const h = now.getHours();
+  const m = now.getMinutes();
+  const t = h * 60 + m;
+  return STORE_HOURS.some(s => t >= s.open * 60 && t < s.close * 60);
+};
+const getNextOpenTime = (): string => {
+  const now = new Date();
+  const h = now.getHours();
+  const m = now.getMinutes();
+  const t = h * 60 + m;
+  for (const s of STORE_HOURS) {
+    if (t < s.open * 60) return s.open + ':00 hs';
+  }
+  return STORE_HOURS[0].open + ':00 hs (mañana)';
+};
 
 export const Storefront: React.FC<StorefrontProps> = ({
   products,
@@ -885,13 +909,41 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
     return [];
   }, [orders, historyTel]);
 
+  // Notificar al cliente cuando aparecen ofertas nuevas
+  const prevOfferCountRef = useRef(0);
+  useEffect(() => {
+    const offerCount = products.filter(p => p.orig && p.orig > p.price && isInStock(p)).length;
+    if (prevOfferCountRef.current > 0 && offerCount > prevOfferCountRef.current) {
+      const newOffers = offerCount - prevOfferCountRef.current;
+      notifyNewOffers(newOffers);
+    }
+    prevOfferCountRef.current = offerCount;
+  }, [products]);
+
   // Cart operations
+  // Sugerencias de productos relacionados al agregar al carrito
+  const [cartSuggestion, setCartSuggestion] = useState<Product | null>(null);
+  const [showCartSuggestion, setShowCartSuggestion] = useState(false);
+
   const addToCart = (productId: number | string, qtyToAdd = 1) => {
     setCart(prev => ({
       ...prev,
       [productId]: (prev[productId] || 0) + qtyToAdd
     }));
     showToast(`Agregado al carrito`);
+    // Show related product suggestion
+    const added = products.find(p => String(p.id) === String(productId));
+    if (added) {
+      const related = products.filter(p => 
+        p.cat === added.cat && p.id !== added.id && isInStock(p) && !cart[p.id]
+      );
+      if (related.length > 0) {
+        const pick = related[Math.floor(Math.random() * Math.min(related.length, 5))];
+        setCartSuggestion(pick);
+        setShowCartSuggestion(true);
+        setTimeout(() => setShowCartSuggestion(false), 4000);
+      }
+    }
   };
 
   const changeQty = (productId: number | string, delta: number) => {
@@ -1761,6 +1813,17 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
               </div>
 
 
+              {/* INDICADOR DE HORARIO */}
+              <div className={"flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold " + (isStoreOpen() ? 'bg-green-50 border border-green-200 text-green-800' : 'bg-red-50 border border-red-200 text-red-800')}>
+                <span className={"w-2 h-2 rounded-full animate-pulse " + (isStoreOpen() ? 'bg-green-500' : 'bg-red-500')} />
+                {isStoreOpen() 
+                  ? '🟢 Abierto ahora — Hacé tu pedido' 
+                  : `🔴 Cerrado — Abrimos a las ${getNextOpenTime()}`}
+                <span className="ml-auto text-[10px] font-medium opacity-70">
+                  Lun-Sáb 7-14 y 17-23hs
+                </span>
+              </div>
+
               {/* SERVICE CARD SELECTOR - WITH PEDIDOS VA BRANDING */}
               <div className="grid grid-cols-2 gap-3">
                 {/* LOCAL RETIRO CARD */}
@@ -1829,6 +1892,31 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                   <ChevronRight size={16} />
                 </div>
               </button>
+
+              {/* REPETIR ÚLTIMO PEDIDO - acceso rápido */}
+              {recentOrders.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleRepeatOrder(recentOrders[0])}
+                  className="w-full bg-gradient-to-r from-[#1E3A5F] to-[#2D5A8A] p-3 rounded-2xl shadow-sm flex items-center justify-between transition-all hover:shadow-md cursor-pointer"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center text-lg">
+                      🔄
+                    </div>
+                    <div className="text-left">
+                      <span className="text-xs font-black text-white tracking-tight block leading-tight">Repetir último pedido</span>
+                      <span className="text-[10px] text-white/70 font-bold">
+                        {recentOrders[0].items.length} producto{recentOrders[0].items.length > 1 ? 's' : ''} · {new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 }).format(recentOrders[0].total)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10.5px] font-extrabold text-[#1E3A5F] bg-white px-2 py-0.5 rounded-md">Pedir</span>
+                    <ChevronRight size={16} className="text-white/70" />
+                  </div>
+                </button>
+              )}
 
               {/* QUICK CAMPAIGN PILLS */}
               <div className="flex gap-2 py-0.5 overflow-x-auto select-none no-scrollbar">
@@ -4818,6 +4906,46 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
               </div>
             </m.div>
           </Modal>
+        )}
+      </AnimatePresence>
+
+      {/* SUGERENCIA DE PRODUCTO RELACIONADO */}
+      <AnimatePresence>
+        {showCartSuggestion && cartSuggestion && (
+          <m.div
+            initial={{ opacity: 0, y: 60 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 60 }}
+            className="fixed bottom-24 left-1/2 -translate-x-1/2 bg-white border border-[#E8E8E0] rounded-2xl shadow-xl z-50 p-3 flex items-center gap-3 max-w-[90vw] w-[340px]"
+          >
+            <div 
+              style={{ backgroundColor: CAT_BG[cartSuggestion.cat] || '#f1f5f9' }}
+              className="w-12 h-12 rounded-lg flex items-center justify-center shrink-0 overflow-hidden"
+            >
+              {hasValidImage(cartSuggestion.image) ? (
+                <img src={cartSuggestion.image} alt={cartSuggestion.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+              ) : (
+                <span className="text-xl opacity-40">{(cartSuggestion.name || '?')[0]}</span>
+              )}
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-[10px] text-[#8B8B80] font-bold">¿Le sumás?</p>
+              <p className="text-xs font-bold text-[#1A1A1A] truncate">{cartSuggestion.name}</p>
+              <p className="text-xs font-extrabold text-[#1E3A5F]">{fmt(cartSuggestion.price)}</p>
+            </div>
+            <button
+              onClick={() => { addToCart(cartSuggestion.id); setShowCartSuggestion(false); }}
+              className="bg-[#1E3A5F] text-white text-[10px] font-bold px-3 py-1.5 rounded-lg shrink-0"
+            >
+              + Agregar
+            </button>
+            <button
+              onClick={() => setShowCartSuggestion(false)}
+              className="text-[#8B8B80] text-lg leading-none shrink-0 ml-[-4px]"
+            >
+              ×
+            </button>
+          </m.div>
         )}
       </AnimatePresence>
 

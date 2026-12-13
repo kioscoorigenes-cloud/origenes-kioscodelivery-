@@ -17,6 +17,7 @@ import { BOOTSTRAP_ADMIN_EMAILS } from '../hooks/useAdmin';
 import { signInWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
 import { CATS, CAT_ABBR, CAT_BG, getFallbackStoreImage } from '../data';
 import { playChime } from '../utils/audio';
+import { notifyLowStock } from '../utils/pushNotifications';
 import { orderStatusLabel } from '../utils/orderStatus';
 import { authedFetch } from '../utils/authedFetch';
 import { Modal } from './Modal';
@@ -963,6 +964,102 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [formInStock, setFormInStock] = useState<boolean>(true);
   const [formValidationMsg, setFormValidationMsg] = useState<string>('');
   const [bulkPct, setBulkPct] = useState<string>('');
+  
+  // Carga masiva de precios via CSV
+  const [isBulkUploading, setIsBulkUploading] = useState(false);
+  const [bulkUploadResult, setBulkUploadResult] = useState<string | null>(null);
+  const csvInputRef = React.useRef<HTMLInputElement>(null);
+
+  const handleBulkCSVUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsBulkUploading(true);
+    setBulkUploadResult(null);
+    try {
+      const text = await file.text();
+      const lines = text.split(/\r?\n/).filter(l => l.trim());
+      if (lines.length < 2) { showToast('CSV vacío o sin datos'); return; }
+      
+      // Parse header
+      const header = lines[0].toLowerCase().split(/[,;\t]/);
+      const nameIdx = header.findIndex(h => h.includes('nombre') || h.includes('name') || h.includes('producto'));
+      const barcodeIdx = header.findIndex(h => h.includes('codigo') || h.includes('barcode') || h.includes('ean') || h.includes('código'));
+      const priceIdx = header.findIndex(h => h.includes('precio') || h.includes('price'));
+      
+      if (priceIdx === -1) {
+        showToast('❌ El CSV debe tener una columna "precio" o "price"');
+        return;
+      }
+      if (nameIdx === -1 && barcodeIdx === -1) {
+        showToast('❌ El CSV debe tener una columna "nombre" o "codigo_barras"');
+        return;
+      }
+
+      let updated = 0;
+      let notFound = 0;
+      let skipped = 0;
+      const errors: string[] = [];
+
+      for (let i = 1; i < lines.length; i++) {
+        const cols = lines[i].split(/[,;\t]/);
+        const newPrice = parseFloat(cols[priceIdx]?.replace(/[^\d.,]/g, '').replace(',', '.'));
+        if (isNaN(newPrice) || newPrice <= 0) { skipped++; continue; }
+
+        // Find product by barcode or name
+        let match: typeof products[0] | undefined;
+        if (barcodeIdx >= 0 && cols[barcodeIdx]?.trim()) {
+          const bc = cols[barcodeIdx].trim();
+          match = products.find(p => p.barcode === bc || p.codigoFacturador === bc);
+        }
+        if (!match && nameIdx >= 0 && cols[nameIdx]?.trim()) {
+          const nm = cols[nameIdx].trim().toLowerCase();
+          match = products.find(p => p.name?.toLowerCase() === nm);
+        }
+
+        if (!match) { notFound++; continue; }
+
+        // Safety: in Argentina prices only go up. Skip if >10% drop
+        if (newPrice < match.price * 0.9) {
+          errors.push(match.name + ': precio bajaría >10%');
+          skipped++;
+          continue;
+        }
+
+        if (Math.abs(newPrice - match.price) < 1) { skipped++; continue; } // No change
+
+        try {
+          const orig = match.price !== newPrice ? match.price : (match.orig || match.price);
+          await setDoc(doc(db, 'products', String(match.id)), { ...match, price: newPrice, orig }, { merge: true });
+          updated++;
+        } catch (err) {
+          errors.push(match.name + ': error al guardar');
+        }
+      }
+
+      const msg = '✅ ' + updated + ' actualizado' + (updated !== 1 ? 's' : '') + (notFound ? ', ' + notFound + ' no encontrado' + (notFound !== 1 ? 's' : '') : '') + (skipped ? ', ' + skipped + ' sin cambio' : '') + (errors.length ? ' ⚠️ ' + errors.join(', ') : '');
+      setBulkUploadResult(msg);
+      showToast(msg);
+    } catch (err) {
+      showToast('❌ Error leyendo el CSV');
+    } finally {
+      setIsBulkUploading(false);
+      if (csvInputRef.current) csvInputRef.current.value = '';
+    }
+  };
+
+  // Alerta de stock bajo — se ejecuta cuando cambian los productos
+  const lowStockAlertedRef = React.useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const LOW = 3;
+    const lowItems = products.filter(p => {
+      const qty = typeof p.stockQty === 'number' ? p.stockQty : (p.inStock === false ? 0 : 999);
+      return qty > 0 && qty <= LOW && !lowStockAlertedRef.current.has(String(p.id));
+    });
+    if (lowItems.length > 0) {
+      lowItems.forEach(p => lowStockAlertedRef.current.add(String(p.id)));
+      notifyLowStock(lowItems.map(p => p.name));
+    }
+  }, [products]);
 
   // Banners local states
   const [bannerInText, setBannerInText] = useState<string>('');
@@ -2840,6 +2937,20 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                   >
                     📷 Scanner
                   </button>
+                  <button 
+                    onClick={() => csvInputRef.current?.click()}
+                    disabled={isBulkUploading}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs px-3 py-2.5 rounded-xl flex items-center gap-1.5 shadow-md shrink-0 disabled:opacity-50"
+                  >
+                    📊 {isBulkUploading ? 'Subiendo...' : 'CSV Precios'}
+                  </button>
+                  <input
+                    ref={csvInputRef}
+                    type="file"
+                    accept=".csv,.txt,.tsv"
+                    className="hidden"
+                    onChange={handleBulkCSVUpload}
+                  />
                   <button 
                     onClick={() => {
                       resetFormState();

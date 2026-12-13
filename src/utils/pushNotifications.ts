@@ -97,3 +97,29 @@ export function notifyNewOrder(orderId: number, total: number, customerName?: st
     }
   );
 }
+
+
+/** Notifica al admin sobre productos con stock bajo */
+export function notifyLowStock(productNames: string[]): void {
+  if (productNames.length === 0) return;
+  const count = productNames.length;
+  showNotification(
+    `⚠️ Stock bajo: ${count} producto${count > 1 ? 's' : ''}`,
+    {
+      body: productNames.slice(0, 3).join(', ') + (count > 3 ? ` y ${count - 3} más` : ''),
+      tag: 'low-stock-alert',
+    }
+  );
+}
+
+/** Notifica a clientes sobre nuevas ofertas */
+export function notifyNewOffers(count: number): void {
+  if (count === 0) return;
+  showNotification(
+    `🔥 ¡${count} oferta${count > 1 ? 's' : ''} nueva${count > 1 ? 's' : ''}!`,
+    {
+      body: 'Entrá y aprovechá los descuentos en Kiosco Orígenes',
+      tag: 'new-offers',
+    }
+  );
+}
