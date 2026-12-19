@@ -1658,10 +1658,10 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
       }
 
       // PROTECCIÓN: En Argentina los precios generalmente suben. Si StarPOS tiene un precio
-      // MUCHO menor al actual (>10%), probablemente el match es incorrecto.
-      // Pequeñas bajas (≤10%) se permiten (pueden ser promociones o correcciones).
+      // MUCHO menor al actual (>30%), probablemente el match es incorrecto.
+      // Bajas moderadas (≤30%) se permiten (pueden ser promociones, correcciones o ajustes).
       const dropPercent = fp.price > 0 ? ((fp.price - starposPrice) / fp.price) * 100 : 0;
-      if (starposPrice < fp.price && fp.price > 0 && dropPercent > 10) {
+      if (starposPrice < fp.price && fp.price > 0 && dropPercent > 30) {
         skippedCount++;
         if (priceDropNames.length < 15) {
           priceDropNames.push(`${fp.name}: $${fp.price} → $${starposPrice} (SP: ${match.spName})`);
