@@ -1262,6 +1262,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     showToast(`${p.name}: stock vuelve a sincronizarse con StarPOS`);
   };
 
+  const releasePriceOverride = (p: Product) => {
+    onUpdateProduct({ ...p, manualPriceOverride: false });
+    showToast(`${p.name}: precio vuelve a sincronizarse con StarPOS`);
+  };
+
   // Setup edit form
   const populateEditForm = (p: Product) => {
     setEditingProduct(p);
@@ -1348,6 +1353,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       price: newPrice,
       inStock: quickScanStock,
       ...(quickScanProduct.inStock !== quickScanStock ? { manualStockOverride: true, manualStockOverrideAt: new Date().toISOString() } : {}),
+      ...(quickScanProduct.price !== newPrice ? { manualPriceOverride: true, manualPriceOverrideAt: new Date().toISOString() } : {}),
     });
     setQuickScanHistory(prev => [{ name: quickScanProduct.name, oldPrice, newPrice }, ...prev].slice(0, 20));
     showToast(`✅ ${quickScanProduct.name}: $${oldPrice.toLocaleString()} → $${newPrice.toLocaleString()}`);
@@ -1615,6 +1621,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       desc: formDesc.trim(),
       inStock: formInStock,
       ...(editingProduct && editingProduct.inStock !== formInStock ? { manualStockOverride: true, manualStockOverrideAt: new Date().toISOString() } : {}),
+      ...(editingProduct && editingProduct.price !== priceNum ? { manualPriceOverride: true, manualPriceOverrideAt: new Date().toISOString() } : {}),
       ...(formImage.trim() ? { image: formImage.trim() } : {}),
       ...(formCodigoFacturador.trim() ? { codigoFacturador: formCodigoFacturador.trim() } : {}),
       ...(formBarcode.trim() ? { barcode: formBarcode.trim() } : {}),

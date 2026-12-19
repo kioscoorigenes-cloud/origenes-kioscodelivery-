@@ -1530,7 +1530,7 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
 
     // Leer productos de Firestore con admin SDK (no consume cuota del cliente).
     // Fallback a DEFAULT_PRODUCTS si admin no está disponible.
-    let firestoreProducts: { id: string; name: string; price: number; inStock?: boolean; barcode?: string; cat?: string; name_lower?: string; stockQty?: number }[] = [];
+    let firestoreProducts: { id: string; name: string; price: number; inStock?: boolean; barcode?: string; cat?: string; name_lower?: string; stockQty?: number; manualStockOverride?: boolean; manualPriceOverride?: boolean }[] = [];
 
     if (adminDb) {
       try {
@@ -1546,7 +1546,9 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
               barcode: typeof data.barcode === 'string' ? data.barcode.trim() : undefined,
               cat: typeof data.cat === 'string' ? data.cat : undefined,
               name_lower: typeof data.name_lower === 'string' ? data.name_lower : undefined,
-              stockQty: typeof data.stockQty === 'number' ? data.stockQty : undefined
+              stockQty: typeof data.stockQty === 'number' ? data.stockQty : undefined,
+              manualStockOverride: data.manualStockOverride === true ? true : undefined,
+              manualPriceOverride: data.manualPriceOverride === true ? true : undefined
             };
           })
           .filter(p => p.name); // solo los que tienen nombre
@@ -1582,6 +1584,8 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
     let priceDropCount = 0;
     let stockChangedCount = 0;
     let barcodeMatchCount = 0;
+    let manualStockSkipped = 0;
+    let manualPriceSkipped = 0;
     const noMatchNames: string[] = [];
     const priceDropNames: string[] = [];
     const updatePromises: Promise<void>[] = [];
@@ -1618,11 +1622,19 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
       if (Math.abs(starposPrice - fp.price) < 0.01) {
         samePrice++;
         // Aunque el precio sea igual, si el stock cambió hay que actualizar
+        // IMPORTANTE: respetar manualStockOverride — si el admin forzó el stock, no tocar
         // IMPORTANTE: si el producto tiene stockQty local (gestionado por ventas), no sobrescribir
         // con el booleano de StarPOS — el dato numérico local es más preciso
+        const hasManualOverrideSamePrice = fp.manualStockOverride === true;
         const currentInStock = typeof fp.inStock === 'boolean' ? fp.inStock : false;
         const hasLocalStock = typeof (fp as any).stockQty === 'number';
         const resolvedInStock = hasLocalStock ? currentInStock : match.inStock;
+        if (hasManualOverrideSamePrice) {
+          // Admin forzó el stock manualmente — no tocar aunque StarPOS diga distinto
+          manualStockSkipped++;
+          skippedCount++;
+          continue;
+        }
         if (resolvedInStock !== currentInStock) {
           const stockData: Record<string, any> = { inStock: resolvedInStock };
           if (!fp.cat) {
@@ -1674,18 +1686,29 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
       // Si no tiene categoría, intentar asignarla automáticamente por nombre
       // Usar set+merge en vez de update para no fallar si el doc no existe aún
       // IMPORTANTE: si tiene stockQty local (ventas descontaron), respetar ese dato sobre el booleano de StarPOS
-      const hasManualOverride = (fp as any).manualStockOverride === true;
+      // Respetar overrides manuales del admin
+      const hasManualOverride = fp.manualStockOverride === true;
+      const hasManualPriceOverride = fp.manualPriceOverride === true;
       const hasLocalStockQty = typeof (fp as any).stockQty === 'number';
       const resolvedStock = hasLocalStockQty ? (typeof fp.inStock === 'boolean' ? fp.inStock : false) : match.inStock;
+
+      // Si el admin fijó el precio manualmente, no sobreescribir
+      if (hasManualPriceOverride) {
+        manualPriceSkipped++;
+        skippedCount++;
+        if (manualPriceSkipped <= 5) {
+          result.logs.push(`   ⏭️ "${fp.name}": precio manual fijado ($${fp.price}), no se sobreescribe con StarPOS ($${starposPrice})`);
+        }
+        continue;
+      }
+
       const updateData: Record<string, any> = { price: starposPrice };
-      if (hasManualOverride && match.inStock) {
-        // StarPOS tiene stock de nuevo → reactivar y limpiar override
-        updateData.inStock = true;
-        updateData.manualStockOverride = false;
-      } else if (!hasManualOverride) {
+      if (hasManualOverride) {
+        // Admin forzó el stock manualmente — NUNCA tocar inStock ni limpiar el override.
+        // El admin decide cuándo reactivar un producto desde el panel.
+      } else {
         updateData.inStock = resolvedStock;
       }
-      // Si tiene override y StarPOS no tiene stock → no tocar inStock (queda como el admin lo puso)
       if (!fp.cat) {
         const guessed = guessCategoryFromName(fp.name);
         if (guessed) updateData.cat = guessed;
@@ -1728,7 +1751,13 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
     if (stockChangedCount > 0) {
       result.logs.push(`📦 Stock actualizado en ${stockChangedCount} productos (precio igual pero stock cambió).`);
     }
-    result.logs.push(`🎉 Sincronización finalizada. Precios actualizados: ${updatedCount}, precio igual: ${samePrice}, stock cambió: ${stockChangedCount}, sin match: ${noMatchCount}, precio bajó (bloqueados): ${priceDropCount}, match por barcode: ${barcodeMatchCount}.`);
+    if (manualStockSkipped > 0) {
+      result.logs.push(`🔒 ${manualStockSkipped} productos con stock manual protegido (no sobreescritos por sync).`);
+    }
+    if (manualPriceSkipped > 0) {
+      result.logs.push(`🔒 ${manualPriceSkipped} productos con precio manual protegido (no sobreescritos por sync).`);
+    }
+    result.logs.push(`🎉 Sincronización finalizada. Precios actualizados: ${updatedCount}, precio igual: ${samePrice}, stock cambió: ${stockChangedCount}, sin match: ${noMatchCount}, precio bajó (bloqueados): ${priceDropCount}, match por barcode: ${barcodeMatchCount}, stock manual protegido: ${manualStockSkipped}, precio manual protegido: ${manualPriceSkipped}.`);
     result.noMatchNames = noMatchNames;
   } catch (error: unknown) {
     result.success = false;
