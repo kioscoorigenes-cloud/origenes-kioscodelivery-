@@ -13,6 +13,25 @@ import { collection, onSnapshot, doc, setDoc, deleteDoc, addDoc } from 'firebase
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { db, auth, handleFirestoreError, OperationType } from './firebase';
 
+// ── Versión de la app: fuerza limpieza de cache al desplegar ────────
+const APP_VERSION = '2.1.0';
+(() => {
+  try {
+    const stored = localStorage.getItem('origenes_app_version');
+    if (stored !== APP_VERSION) {
+      // Versión nueva: limpiar cache de productos para forzar datos frescos
+      localStorage.removeItem('origenes_products');
+      localStorage.setItem('origenes_app_version', APP_VERSION);
+      // Forzar que el Service Worker se actualice
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.getRegistrations().then(regs => {
+          regs.forEach(r => r.update());
+        });
+      }
+    }
+  } catch { /* localStorage no disponible */ }
+})();
+
 // El panel admin (~220 KB) sólo lo usa el kiosco: se carga bajo demanda para que
 // el cliente de la tienda no lo descargue.
 const AdminPanel = lazy(() =>
@@ -278,8 +297,14 @@ export default function App() {
   const [lastVisibleDoc, setLastVisibleDoc] = useState<any>(null);
   const [hasMore, setHasMore] = useState<boolean>(true);
   const fetchLock = useRef(false);
+  const realtimeLoaded = useRef(false); // true cuando onSnapshot ya trajo todos los productos
 
   const loadProducts = async (reset: boolean = false, currentCatVal = dbCategory) => {
+    // Si onSnapshot ya cargó todos los productos, no hace falta getDocs paginado
+    if (realtimeLoaded.current) {
+      setProductsStatus('ready');
+      return;
+    }
     if (fetchLock.current && !reset) return;
     fetchLock.current = true;
 
@@ -386,6 +411,8 @@ export default function App() {
         const healed = healProductList(updatedProducts);
         healed.sort((a, b) => a.id - b.id);
         setProducts(healed);
+        realtimeLoaded.current = true; // Marca que onSnapshot ya trajo todo
+        setProductsStatus('ready');
         localStorage.setItem('origenes_products', JSON.stringify(healed));
         setHasMore(false); // Ya tenemos todos los productos
       }
