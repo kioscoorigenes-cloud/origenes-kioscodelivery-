@@ -373,7 +373,25 @@ export default function App() {
   }, [dbCategory]);
 
   useEffect(() => {
-    const unsubProducts = () => {};
+    // Listener en tiempo real para productos: detecta cambios de precio/stock
+    // hechos por el sync de StarPOS y los refleja sin necesidad de refrescar.
+    const unsubProducts = onSnapshot(collection(db, 'products'), (snapshot) => {
+      if (snapshot.metadata.hasPendingWrites) return; // Ignorar escrituras locales
+      const updatedProducts: Product[] = [];
+      snapshot.forEach(docSnap => {
+        const p = docSnap.data() as Product;
+        if (!HIDDEN_CATS.has(p.cat)) updatedProducts.push(p);
+      });
+      if (updatedProducts.length > 0) {
+        const healed = healProductList(updatedProducts);
+        healed.sort((a, b) => a.id - b.id);
+        setProducts(healed);
+        localStorage.setItem('origenes_products', JSON.stringify(healed));
+        setHasMore(false); // Ya tenemos todos los productos
+      }
+    }, (error) => {
+      console.warn("Products realtime sync error: ", error.message);
+    });
 
     if (!isAdminRef.current) { const cachedOrdersStr = localStorage.getItem('origenes_orders'); if (cachedOrdersStr) { try { const cachedDecoded = JSON.parse(cachedOrdersStr); if (cachedDecoded && cachedDecoded.length > 0) setOrders(cachedDecoded); } catch (e) { console.error(e); } } } const unsubOrders = onSnapshot(collection(db, 'orders'), (snapshot) => {
       const ordersList: Order[] = [];
