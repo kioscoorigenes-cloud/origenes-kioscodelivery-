@@ -252,36 +252,17 @@ export const Storefront: React.FC<StorefrontProps> = ({
 
         // B\u00fasqueda h\u00edbrida: primero en memoria (cualquier palabra), luego Firestore (prefijo)
         // Esto permite buscar "quilmes" y encontrar "Cerveza Quilmes Cl\u00e1sica"
+        // onSnapshot ya carga TODOS los productos en memoria, así que la
+        // búsqueda filtra directamente sin hacer un getDocs extra a Firestore.
+        // Esto ahorra ancho de banda y muestra resultados instantáneos.
         const inMemoryResults: Product[] = products.filter(p => {
           if (HIDDEN_CATS.has(p.cat)) return false;
           if (currentCat !== 'all' && currentCat !== 'favorites' && p.cat !== currentCat) return false;
           const pName = (p.name_lower || p.name?.toLowerCase() || '');
-          // Cada palabra buscada debe aparecer en el nombre del producto
           return searchWords.every(w => pName.includes(w));
         });
-        const inMemoryIds = new Set(inMemoryResults.map(p => p.id));
 
-        // Buscar en TODOS los productos de Firestore (no solo los cargados en memoria)
-        // para que búsquedas como "pepsi" encuentren "GASEOSA PEPSI 2.25L" etc.
-        const baseCol = collection(db, 'products');
-        const snapshot = await getDocs(baseCol);
-        const firestoreResults: Product[] = [];
-        snapshot.forEach(docSnap => {
-          const p = docSnap.data() as Product;
-          if (HIDDEN_CATS.has(p.cat)) return;
-          if (inMemoryIds.has(p.id)) return;
-          if (currentCat !== 'all' && currentCat !== 'favorites' && p.cat !== currentCat) return;
-          const pName = (p.name_lower || p.name?.toLowerCase() || '');
-          if (searchWords.every(w => pName.includes(w))) {
-            firestoreResults.push(p);
-          }
-        });
-
-        // Combinar: in-memory primero (m\u00e1s relevantes), luego Firestore extras
-        const combined = [...inMemoryResults, ...firestoreResults];
-
-        // Apply healing to search results (maintaining image fallback logic as required)
-        const healedResults = combined.map(p => {
+        const healedResults = inMemoryResults.map(p => {
           if (!p.image || p.image.trim() === '' || !p.image.startsWith('http')) {
             const match = products.find(x => x.id === p.id);
             if (match && match.image && match.image.trim() !== '') return { ...p, image: match.image };
