@@ -94,6 +94,9 @@ function sanitizeProductForWrite(p: Product | Record<string, any>) {  // CQ-02: 
   if (p.manualStockOverride != null) clean.manualStockOverride = Boolean(p.manualStockOverride);
   if (p.manualStockOverrideAt != null && typeof p.manualStockOverrideAt === 'string')
     clean.manualStockOverrideAt = p.manualStockOverrideAt.slice(0, 30);
+  if (p.manualPriceOverride != null) clean.manualPriceOverride = Boolean(p.manualPriceOverride);
+  if (p.manualPriceOverrideAt != null && typeof p.manualPriceOverrideAt === 'string')
+    clean.manualPriceOverrideAt = p.manualPriceOverrideAt.slice(0, 30);
   return clean;
 }
 

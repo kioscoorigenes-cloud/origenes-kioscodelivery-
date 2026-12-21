@@ -26,6 +26,10 @@ export interface Product {
   manualStockOverride?: boolean;
   /** Timestamp ISO del último cambio manual de stock */
   manualStockOverrideAt?: string;
+  /** true = el admin cambió el precio manualmente; el sync no lo pisa */
+  manualPriceOverride?: boolean;
+  /** Timestamp ISO del último cambio manual de precio */
+  manualPriceOverrideAt?: string;
 }
 
 export interface OrderItem {

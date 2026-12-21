@@ -53,7 +53,9 @@ service cloud.firestore {
              (p.get('neww', false) is bool) &&
              (p.get('image', null) == null || p.image is string) &&
              (p.get('manualStockOverride', false) is bool) &&
-             (p.get('manualStockOverrideAt', '') is string);
+             (p.get('manualStockOverrideAt', '') is string) &&
+             (p.get('manualPriceOverride', false) is bool) &&
+             (p.get('manualPriceOverrideAt', '') is string);
     }
 
      // Whitelist of the only fields an order document may ever contain.
