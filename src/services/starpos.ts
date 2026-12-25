@@ -59,7 +59,10 @@ export function guessCategoryFromName(name: string): string {
 
 // Umbral mínimo de stock: si quedan esta cantidad o menos, la app muestra "sin stock".
 // Así Germán tiene margen antes de que realmente se agote.
-const LOW_STOCK_THRESHOLD = 3;
+// Bajado de 3 a 1 (dic 2026): el stock ahora viene de /v1/CurrentStock cada hora,
+// no de un conteo local que acumulaba error, así que el margen puede ser chico.
+// Con 3 se ocultaban 483 productos que SÍ tenían mercadería.
+const LOW_STOCK_THRESHOLD = 1;
 
 // Types for StarPOS API Entities
 export interface StarPOSTax {
@@ -701,12 +704,7 @@ export async function syncSalesAndDiscountStock(firestoreProducts: Product[]): P
 
     result.logs.push(`Se omitirán ${processedTicketIds.size} tickets previamente procesados.`);
 
-    // Read all products from Firestore to keep current context
-    const productsSnap = await getDocs(collection(db, 'products'));
-    const currentProducts: Product[] = [];
-    productsSnap.forEach(docSnap => {
-      currentProducts.push({ ...(docSnap.data() as Product) });
-    });
+    // Ya no hace falta leer los productos: esta función no descuenta stock.
 
     // Cap processedTicketIds to avoid unbounded growth (memory leak PERF-02).
     // Keep only the last 5000 entries — more than enough for a kiosco.
@@ -716,7 +714,6 @@ export async function syncSalesAndDiscountStock(firestoreProducts: Product[]): P
       existingIds = existingIds.slice(-MAX_PROCESSED_IDS);
     }
     const newProcessedTicketIds: string[] = existingIds;
-    let stockUpdatedCount = 0;
 
     for (const ticket of tickets) {
       // Validación defensiva: si el ticket no tiene la forma esperada, se saltea
@@ -730,95 +727,19 @@ export async function syncSalesAndDiscountStock(firestoreProducts: Product[]): P
 
       result.logs.push(`Procesando ticket nro: ${ticket.ticket_number} (ID: ${ticket.id}). Total: $${ticket.total}`);
 
-      // Collect all writes for this ticket into a single batch (PERF-01)
+      // NOTA: esta función ya NO descuenta stockQty. StarPOS descuenta el stock
+      // en su propia base al cobrar, y syncStockFromStarPOS lo trae desde
+      // /v1/CurrentStock. Descontar acá además duplicaría el descuento.
+      // Acá solo se importa el ticket como registro de la venta.
       if (adminDb) {
         const batch = adminDb.batch();
-        let batchOps = 0;
 
-        for (const line of ticket.ticket_lines) {
-          if (!line || typeof line.units !== 'number') { continue; }
-          const matchedProduct = currentProducts.find(p =>
-            p.id.toString() === line.product_id ||
-            p.codigoFacturador === line.product_id ||
-            (!!line.product_name && p.name.toLowerCase() === String(line.product_name).toLowerCase())
-          );
-
-          if (matchedProduct) {
-            const knownStock = (matchedProduct as unknown as Record<string, unknown>).stockQty;
-            if (typeof knownStock !== 'number') {
-              result.logs.push(`   ⚠️ "${matchedProduct.name}": stock desconocido, no se descuenta (cargá el stock real primero).`);
-              continue;
-            }
-            const nextStock = Math.max(0, knownStock - line.units);
-            const nextInStock = nextStock > LOW_STOCK_THRESHOLD;
-
-            batch.update(adminDb.collection('products').doc(matchedProduct.id.toString()), {
-              stockQty: nextStock,
-              inStock: nextInStock,
-            });
-            // Update local copy so subsequent tickets see the reduced stock
-            (matchedProduct as unknown as Record<string, unknown>).stockQty = nextStock;
-            (matchedProduct as unknown as Record<string, unknown>).inStock = nextInStock;
-            batchOps++;
-
-            result.stockReductions.push({
-              productName: matchedProduct.name,
-              sku: matchedProduct.codigoFacturador || matchedProduct.id.toString(),
-              qty: line.units
-            });
-            stockUpdatedCount++;
-            result.logs.push(`   -> Descontado "${matchedProduct.name}" x${line.units}. Nuevo stock: ${nextStock}`);
-          } else {
-            result.logs.push(`   ⚠️ No se encontró producto en tienda para ID/Nombre: "${line.product_name}" (Línea omitida).`);
-          }
-        }
-
-        // Add ticket audit record + state update to the same batch
         newProcessedTicketIds.push(ticket.id);
         batch.set(adminDb.collection('starpos_imported_sales').doc(ticket.id), { ...ticket, importedAt: new Date().toISOString() });
         batch.set(adminDb.collection('settings').doc('starpos_sync_state'), { processedTicketIds: newProcessedTicketIds, lastSyncTime: new Date().toISOString() });
-        batchOps += 2;
 
-        // Firestore batches max 500 ops — a single ticket should never hit this
-        if (batchOps > 0) {
-          await batch.commit();
-        }
+        await batch.commit();
       } else {
-        // Client SDK fallback (no batch support in client SDK used here)
-        for (const line of ticket.ticket_lines) {
-          if (!line || typeof line.units !== 'number') { continue; }
-          const matchedProduct = currentProducts.find(p =>
-            p.id.toString() === line.product_id ||
-            p.codigoFacturador === line.product_id ||
-            (!!line.product_name && p.name.toLowerCase() === String(line.product_name).toLowerCase())
-          );
-
-          if (matchedProduct) {
-            const knownStock = (matchedProduct as unknown as Record<string, unknown>).stockQty;
-            if (typeof knownStock !== 'number') {
-              result.logs.push(`   ⚠️ "${matchedProduct.name}": stock desconocido, no se descuenta (cargá el stock real primero).`);
-              continue;
-            }
-            const nextStock = Math.max(0, knownStock - line.units);
-            const nextInStock = nextStock > LOW_STOCK_THRESHOLD;
-
-            const productRef = doc(db, 'products', matchedProduct.id.toString());
-            await updateDoc(productRef, { stockQty: nextStock, inStock: nextInStock });
-            (matchedProduct as unknown as Record<string, unknown>).stockQty = nextStock;
-            (matchedProduct as unknown as Record<string, unknown>).inStock = nextInStock;
-
-            result.stockReductions.push({
-              productName: matchedProduct.name,
-              sku: matchedProduct.codigoFacturador || matchedProduct.id.toString(),
-              qty: line.units
-            });
-            stockUpdatedCount++;
-            result.logs.push(`   -> Descontado "${matchedProduct.name}" x${line.units}. Nuevo stock: ${nextStock}`);
-          } else {
-            result.logs.push(`   ⚠️ No se encontró producto en tienda para ID/Nombre: "${line.product_name}" (Línea omitida).`);
-          }
-        }
-
         newProcessedTicketIds.push(ticket.id);
         await setDoc(doc(db, 'starpos_imported_sales', ticket.id), { ...ticket, importedAt: new Date().toISOString() });
         try {
@@ -847,7 +768,7 @@ export async function syncSalesAndDiscountStock(firestoreProducts: Product[]): P
     }
 
     result.success = true;
-    result.logs.push(`🎉 Importación finalizada. Se procesaron ${newProcessedTicketIds.length - processedTicketIds.size} tickets nuevos y se redujo stock de ${stockUpdatedCount} artículos.`);
+    result.logs.push(`🎉 Importación finalizada. Se procesaron ${newProcessedTicketIds.length - processedTicketIds.size} tickets nuevos. El stock lo actualiza syncStockFromStarPOS desde /v1/CurrentStock.`);
   } catch (error: unknown) {
     result.success = false;
     const msg = error instanceof Error ? error.message : String(error);
@@ -862,15 +783,225 @@ export interface SyncStockResult {
   success: boolean;
   syncedCount: number;
   logs: string[];
+  plan?: StockPlan;
+}
+
+/** Un registro de GET /v1/CurrentStock */
+export interface StarPOSStockRow {
+  units?: number;
+  units2?: number;
+  location?: { id?: string; name?: string } | null;
+  product?: { id?: string; code?: string; name?: string } | null;
+}
+
+export interface StockPlanEntry {
+  id: string;
+  name: string;
+  barcode: string;
+  stockAntes: number | null;
+  stockDespues: number;
+  inStockAntes: boolean;
+  inStockDespues: boolean;
+}
+
+export interface StockNegative {
+  name: string;
+  barcode: string;
+  units: number;
+}
+
+export interface StockPlan {
+  /** Productos cuyo stockQty o inStock cambia (los únicos que se escriben) */
+  updates: StockPlanEntry[];
+  /** Subconjunto de updates que pasa de visible a oculto */
+  ocultados: StockPlanEntry[];
+  /** Subconjunto de updates que pasa de oculto a visible */
+  reactivados: StockPlanEntry[];
+  /** Matcheados pero con manualStockOverride === true: no se tocan */
+  saltadosPorOverride: { id: string; name: string; barcode: string; units: number }[];
+  /** units < 0 en StarPOS: stock no confiable, no se escribe nada */
+  negativos: StockNegative[];
+  /** Matcheados cuyo stock ya coincide: no se escribe nada */
+  sinCambios: number;
+  /** Productos de Firestore sin registro en CurrentStock: no se tocan */
+  sinRegistroEnStarPOS: number;
+  /** Registros de CurrentStock sin producto en Firestore */
+  sinProductoEnTienda: number;
+}
+
+/** Campos que syncStockFromStarPOS tiene permitido escribir. */
+const CAMPOS_STOCK_PERMITIDOS = new Set(['stockQty', 'inStock']);
+
+/** Aborta si el payload incluye cualquier campo fuera de stockQty/inStock. */
+function assertSoloStock(payload: Record<string, unknown>): void {
+  const extra = Object.keys(payload).filter(k => !CAMPOS_STOCK_PERMITIDOS.has(k));
+  if (extra.length > 0) {
+    throw new Error(`ABORTADO: el payload de stock incluye campos no permitidos: ${extra.join(', ')}`);
+  }
+}
+
+const BARCODE_RE = /^\d{8,14}$/;
+
+/** Normaliza el código de barras para comparar (string, sin espacios). */
+function normBarcode(v: unknown): string {
+  if (typeof v === 'number') return String(v);
+  if (typeof v !== 'string') return '';
+  return v.trim();
 }
 
 /**
- * 4) SINCRONIZACIÓN DE STOCK VÍA TICKETS
+ * Trae TODO el stock actual desde GET /v1/CurrentStock, paginando con
+ * firstResult/maxResults hasta que la API devuelve menos filas que el tamaño
+ * de página. Solo lectura.
+ */
+export async function fetchCurrentStock(
+  pageSize = 500,
+  onLog?: (msg: string) => void
+): Promise<StarPOSStockRow[]> {
+  const MAX_PAGES = 60; // tope de seguridad: 60 * 500 = 30.000 registros
+  const rows: StarPOSStockRow[] = [];
+
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const firstResult = page * pageSize;
+    const endpoint = `/v1/CurrentStock?firstResult=${firstResult}&maxResults=${pageSize}`;
+    const response = await authenticatedFetch(endpoint, {}, 180000);
+
+    if (!response.ok) {
+      throw new Error(`Fallo al consultar /v1/CurrentStock (HTTP ${response.status}) en firstResult=${firstResult}`);
+    }
+
+    const body = await safeJsonParse<Record<string, unknown>>(response, endpoint);
+    const status = body?.status as Record<string, unknown> | undefined;
+    if (status && status.ok === false) {
+      throw new Error(`StarPOS rechazó /v1/CurrentStock: ${JSON.stringify(status)}`);
+    }
+
+    const payload = body?.payload;
+    const pageRows = Array.isArray(payload) ? (payload as StarPOSStockRow[]) : null;
+    if (!pageRows) {
+      throw new Error(`/v1/CurrentStock no devolvió un array en payload (firstResult=${firstResult})`);
+    }
+
+    rows.push(...pageRows);
+    onLog?.(`   página ${page + 1}: ${pageRows.length} registros (acumulado ${rows.length})`);
+
+    if (pageRows.length < pageSize) break;
+  }
+
+  return rows;
+}
+
+type ProductoParaStock = {
+  id: string;
+  name?: string;
+  barcode?: string;
+  stockQty?: unknown;
+  inStock?: unknown;
+  manualStockOverride?: unknown;
+};
+
+/**
+ * Función pura: cruza los productos de Firestore con los registros de
+ * CurrentStock y devuelve qué habría que escribir. No toca la red ni la base,
+ * así el script de prueba y el sync real comparten exactamente la misma lógica.
+ */
+export function planStockSync(
+  productos: ProductoParaStock[],
+  rows: StarPOSStockRow[]
+): StockPlan {
+  const plan: StockPlan = {
+    updates: [],
+    ocultados: [],
+    reactivados: [],
+    saltadosPorOverride: [],
+    negativos: [],
+    sinCambios: 0,
+    sinRegistroEnStarPOS: 0,
+    sinProductoEnTienda: 0,
+  };
+
+  // Índice barcode -> units. Si el mismo código viene repetido (varias
+  // ubicaciones), se suman las unidades.
+  const porBarcode = new Map<string, { units: number; name: string }>();
+  for (const row of rows) {
+    const code = normBarcode(row?.product?.code);
+    const units = typeof row?.units === 'number' ? row.units : null;
+    if (!code || units === null) continue;
+    const prev = porBarcode.get(code);
+    if (prev) prev.units += units;
+    else porBarcode.set(code, { units, name: String(row?.product?.name || '') });
+  }
+
+  const barcodesUsados = new Set<string>();
+
+  for (const p of productos) {
+    // Match por el campo barcode; si no hay, por el id del doc cuando tiene
+    // forma de código de barras (algunos productos se cargaron así).
+    const porCampo = normBarcode(p.barcode);
+    const porId = BARCODE_RE.test(String(p.id)) ? String(p.id) : '';
+    const barcode = porBarcode.has(porCampo) ? porCampo : (porBarcode.has(porId) ? porId : '');
+
+    if (!barcode) {
+      plan.sinRegistroEnStarPOS++;
+      continue;
+    }
+    barcodesUsados.add(barcode);
+
+    const { units } = porBarcode.get(barcode)!;
+    const name = String(p.name || '');
+
+    // Stock negativo = mal cargado en el POS. No escribimos nada.
+    if (units < 0) {
+      plan.negativos.push({ name, barcode, units });
+      continue;
+    }
+
+    // El admin mandó a mano: el sync no lo pisa nunca.
+    if (p.manualStockOverride === true) {
+      plan.saltadosPorOverride.push({ id: p.id, name, barcode, units });
+      continue;
+    }
+
+    const stockDespues = Math.floor(units);
+    const inStockDespues = stockDespues > LOW_STOCK_THRESHOLD;
+    const stockAntes = typeof p.stockQty === 'number' ? p.stockQty : null;
+    const inStockAntes = p.inStock === true;
+
+    if (stockAntes === stockDespues && inStockAntes === inStockDespues) {
+      plan.sinCambios++;
+      continue;
+    }
+
+    const entry: StockPlanEntry = {
+      id: p.id,
+      name,
+      barcode,
+      stockAntes,
+      stockDespues,
+      inStockAntes,
+      inStockDespues,
+    };
+    plan.updates.push(entry);
+    if (inStockAntes && !inStockDespues) plan.ocultados.push(entry);
+    if (!inStockAntes && inStockDespues) plan.reactivados.push(entry);
+  }
+
+  plan.sinProductoEnTienda = porBarcode.size - barcodesUsados.size;
+  return plan;
+}
+
+/**
+ * 4) SINCRONIZACIÓN DE STOCK DESDE GET /v1/CurrentStock
  *
- * NOTA: /v1/CurrentStock NO existe en la API oficial de StarPOS v1.3.
- * El stock se mantiene descontando desde los tickets (syncSalesAndDiscountStock).
- * Esta función se conserva por si el endpoint existe en una versión custom,
- * pero ahora falla con un mensaje claro en vez de explotar.
+ * StarPOS sí expone el stock real: /v1/CurrentStock devuelve un registro por
+ * producto con `units`. Cruzamos `product.code` contra el `barcode` de
+ * Firestore y escribimos ÚNICAMENTE stockQty e inStock.
+ *
+ * Reglas:
+ *  - manualStockOverride === true  → no se toca el producto.
+ *  - units < 0 (stock mal cargado) → no se escribe nada, se reporta aparte.
+ *  - producto sin registro en CurrentStock → no se toca.
+ *  - solo se escriben los productos donde stockQty o inStock realmente cambian.
  */
 export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
   const result: SyncStockResult = {
@@ -881,108 +1012,73 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
   const adminDb = getAdminDb();
 
   try {
-    result.logs.push("Iniciando sincronización directa de stock desde StarPOS...");
+    result.logs.push("Iniciando sincronización de stock desde /v1/CurrentStock...");
     await authenticateStarPOS();
     result.logs.push("🔑 Conexión exitosa con la API de StarPOS.");
 
-    // Intentar /v1/CurrentStock — puede no existir en la API oficial
-    result.logs.push("Consultando /v1/CurrentStock...");
-    const response = await authenticatedFetch('/v1/CurrentStock');
+    const rows = await fetchCurrentStock(500, msg => result.logs.push(msg));
+    result.logs.push(`Recuperados ${rows.length} registros de stock de StarPOS.`);
 
-    if (!response.ok) {
-      // Si devuelve 404, el endpoint no existe — sugerir usar sync-sales
-      if (response.status === 404) {
-        result.logs.push("⚠️ El endpoint /v1/CurrentStock no existe en esta versión de StarPOS.");
-        result.logs.push("💡 Usá 'Sincronizar Ventas' en su lugar: importa los tickets y descuenta el stock automáticamente.");
-        result.success = false;
-        return result;
-      }
-      throw new Error(`Fallo al consultar stock actual (Status: ${response.status})`);
+    // Leer los productos de Firestore conservando el id del documento
+    const productos: ProductoParaStock[] = [];
+    if (adminDb) {
+      const snap = await adminDb.collection('products').get();
+      snap.forEach(d => productos.push({ id: d.id, ...(d.data() as Record<string, unknown>) } as ProductoParaStock));
+    } else {
+      const snap = await getDocs(collection(db, 'products'));
+      snap.forEach(d => productos.push({ id: d.id, ...(d.data() as Record<string, unknown>) } as ProductoParaStock));
+    }
+    result.logs.push(`Leídos ${productos.length} productos de Firestore.`);
+
+    const plan = planStockSync(productos, rows);
+    result.plan = plan;
+
+    result.logs.push(
+      `Plan: ${plan.updates.length} a actualizar · ${plan.ocultados.length} pasan a ocultos · ` +
+      `${plan.reactivados.length} se reactivan · ${plan.sinCambios} sin cambios · ` +
+      `${plan.saltadosPorOverride.length} con stock manual (no se tocan) · ` +
+      `${plan.negativos.length} con stock negativo (no se tocan) · ` +
+      `${plan.sinRegistroEnStarPOS} sin registro en StarPOS (no se tocan).`
+    );
+
+    if (plan.negativos.length > 0) {
+      result.logs.push(`⚠️ ${plan.negativos.length} productos con stock negativo en StarPOS — revisar carga en el POS.`);
     }
 
-    const currentStockData = await safeJsonParse<unknown>(response, '/v1/CurrentStock');
-
-    const stockArray = Array.isArray(currentStockData)
-      ? currentStockData
-      : (currentStockData && typeof currentStockData === 'object' && Array.isArray((currentStockData as Record<string, unknown>).payload))
-        ? (currentStockData as Record<string, unknown>).payload as unknown[]
-        : null;
-
-    if (!Array.isArray(stockArray)) {
-      throw new Error("El endpoint /v1/CurrentStock no retornó un array válido de stock.");
-    }
-
-    result.logs.push(`Recuperados ${stockArray.length} registros de stock de StarPOS.`);
-
-    // Read all products from Firestore
-    const productsSnap = await getDocs(collection(db, 'products'));
-    const currentProducts: Product[] = [];
-    productsSnap.forEach(docObj => {
-      currentProducts.push({ ...(docObj.data() as Product) });
-    });
-
+    // Escribir SOLO stockQty e inStock, en lotes
+    const BATCH_SIZE = 400;
     let updatedCount = 0;
 
-    for (const stockItem of stockArray) {
-      if (!stockItem || typeof stockItem !== 'object') continue;
-      const si = stockItem as Record<string, unknown>;
-      const product = si.product as Record<string, unknown> | undefined;
+    for (let i = 0; i < plan.updates.length; i += BATCH_SIZE) {
+      const slice = plan.updates.slice(i, i + BATCH_SIZE);
 
-      const itemId = product?.id || product?.code || si.product_id || si.id || si.code;
-      const qty = typeof si.units === 'number' ? si.units
-        : typeof si.qty === 'number' ? si.qty
-        : typeof si.stock === 'number' ? si.stock
-        : typeof si.stockQty === 'number' ? si.stockQty
-        : null;
-
-      if (!itemId || qty === null) continue;
-
-      const matchedProduct = currentProducts.find(p =>
-        p.id.toString() === String(itemId) ||
-        p.codigoFacturador === String(itemId)
-      );
-
-      if (matchedProduct) {
-        const nextStock = Math.max(0, Number(qty));
-        const nextInStock = nextStock > LOW_STOCK_THRESHOLD;
-
-        // Respetar cambios manuales del admin ("sin stock"),
-        // PERO si StarPOS reporta stock de nuevo → reactivar y limpiar el override
-        if ((matchedProduct as any).manualStockOverride === true && !nextInStock) {
-          result.logs.push(`   ⏭️ "${matchedProduct.name}" tiene stock manual y StarPOS sin stock — se omite sync`);
-          continue;
+      if (adminDb) {
+        const batch = adminDb.batch();
+        for (const u of slice) {
+          const payload = { stockQty: u.stockDespues, inStock: u.inStockDespues };
+          assertSoloStock(payload);
+          batch.update(adminDb.collection('products').doc(u.id), payload);
         }
-
-        const updatePayload: Record<string, any> = {
-          stockQty: nextStock,
-          inStock: nextInStock,
-        };
-        // Si tenía override manual pero StarPOS ahora tiene stock → limpiar override
-        if ((matchedProduct as any).manualStockOverride === true && nextInStock) {
-          updatePayload.manualStockOverride = false;
-          result.logs.push(`   🔄 "${matchedProduct.name}" repuesto en StarPOS — se reactiva y limpia override`);
-        }
-
-        if (adminDb) {
-          await adminDb.collection('products').doc(matchedProduct.id.toString()).update(updatePayload);
-        } else {
-          const productRef = doc(db, 'products', matchedProduct.id.toString());
-          await updateDoc(productRef, updatePayload);
-        }
-        updatedCount++;
-        result.logs.push(`   -> "${matchedProduct.name}" stock actualizado de forma directa a: ${nextStock}`);
+        await batch.commit();
       } else {
-        result.logs.push(`   ⚠️ Ítem de stock sin producto en la tienda (código ${itemId}): se omite, no se crea automáticamente.`);
+        for (const u of slice) {
+          const payload = { stockQty: u.stockDespues, inStock: u.inStockDespues };
+          assertSoloStock(payload);
+          await updateDoc(doc(db, 'products', u.id), payload);
+        }
       }
+
+      updatedCount += slice.length;
+      result.logs.push(`   lote ${Math.floor(i / BATCH_SIZE) + 1}: acumulado ${updatedCount}`);
     }
 
     result.syncedCount = updatedCount;
     result.success = true;
-    result.logs.push(`🎉 Sincronización de stock finalizada con éxito. Se actualizaron ${updatedCount} artículos.`);
+    result.logs.push(`🎉 Stock sincronizado. Se actualizaron ${updatedCount} productos.`);
   } catch (error: unknown) {
     result.success = false;
     const msg = error instanceof Error ? error.message : String(error);
-    result.logs.push(`❌ Error en sincronización directa de stock: ${msg}`);
+    result.logs.push(`❌ Error en sincronización de stock: ${msg}`);
     console.error("syncStockFromStarPOS Error:", error);
   }
 
@@ -1155,6 +1251,30 @@ async function loadMatchingConfig(): Promise<{ overrides: Record<string, string[
   return result;
 }
 
+/**
+ * Decide de dónde sale el precio de un producto.
+ *
+ *  - 'barcode'              → StarPOS conoce su código: match exacto y confiable.
+ *  - 'barcode-no-encontrado'→ tiene código válido pero StarPOS no lo tiene.
+ *                             NO se adivina por nombre: se reporta y no se toca.
+ *  - 'fuzzy'                → no tiene código: recién ahí vale override/fuzzy.
+ */
+export function decidirFuentePrecio(
+  barcode: string | undefined,
+  starposConoceBarcode: (b: string) => boolean
+): 'barcode' | 'barcode-no-encontrado' | 'fuzzy' {
+  const bc = typeof barcode === 'string' ? barcode.trim() : '';
+  if (!bc || !BARCODE_RE.test(bc)) return 'fuzzy';
+  return starposConoceBarcode(bc) ? 'barcode' : 'barcode-no-encontrado';
+}
+
+/** Un producto con barcode válido que StarPOS no conoce. */
+export interface BarcodeNoEncontrado {
+  name: string;
+  barcode: string;
+  price: number;
+}
+
 export interface SyncPricesResult {
   success: boolean;
   totalFetched: number;
@@ -1162,21 +1282,36 @@ export interface SyncPricesResult {
   skippedCount: number;
   logs: string[];
   noMatchNames?: string[];
+  /** Productos con barcode válido ausente del catálogo de StarPOS: no se tocan. */
+  barcodeNoEncontrado?: BarcodeNoEncontrado[];
+  /**
+   * Solo en dryRun: de los anteriores, cuántos habrían matcheado por
+   * nombre/override con la lógica vieja. Mide qué deja de actualizarse.
+   */
+  habriaMatcheadoPorNombre?: number;
 }
 
-export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
+export async function pullPricesFromStarPOS(
+  opts: { dryRun?: boolean } = {}
+): Promise<SyncPricesResult> {
+  const dryRun = opts.dryRun === true;
   const result: SyncPricesResult = {
     success: false,
     totalFetched: 0,
     updatedCount: 0,
     skippedCount: 0,
-    logs: []
+    logs: [],
+    barcodeNoEncontrado: []
   };
 
   const adminDb = getAdminDb();
 
   try {
-    result.logs.push("Iniciando sincronización de precios desde StarPOS...");
+    result.logs.push(
+      dryRun
+        ? "PRUEBA EN SECO de la sincronización de precios (no escribe nada)..."
+        : "Iniciando sincronización de precios desde StarPOS..."
+    );
 
     await authenticateStarPOS();
     result.logs.push("🔑 Conexión exitosa con la API de StarPOS.");
@@ -1584,6 +1719,7 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
     let priceDropCount = 0;
     let stockChangedCount = 0;
     let barcodeMatchCount = 0;
+    let habriaMatcheadoPorNombre = 0;
     let manualStockSkipped = 0;
     let manualPriceSkipped = 0;
     const noMatchNames: string[] = [];
@@ -1596,18 +1732,32 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
         continue;
       }
 
-      // Orden de matching: 1° barcode exacto, 2° override manual, 3° fuzzy name
+      // Orden de matching:
+      //   - Con barcode válido → SOLO barcode exacto. Si StarPOS no lo conoce,
+      //     no adivinamos por nombre: un fuzzy sobre un producto que ya tiene
+      //     código de barras pisa el precio con el de otro artículo.
+      //   - Sin barcode → override manual, luego fuzzy.
       let match: { price: number; spName: string; inStock: boolean } | null = null;
+      const fuente = decidirFuentePrecio(fp.barcode, b => barcodeMap.has(b));
 
-      // 1. Barcode match (100% confiable, sin ambigüedad)
-      if (fp.barcode && barcodeMap.has(fp.barcode)) {
-        const bm = barcodeMap.get(fp.barcode)!;
+      if (fuente === 'barcode') {
+        // 1. Barcode match (100% confiable, sin ambigüedad)
+        const bm = barcodeMap.get(fp.barcode!.trim())!;
         match = { price: bm.price, spName: bm.name, inStock: bm.inStock };
         barcodeMatchCount++;
-      }
-
-      // 2. Si no hay barcode match, intentar override manual, luego fuzzy
-      if (!match) {
+      } else if (fuente === 'barcode-no-encontrado') {
+        // 2. Tiene barcode pero StarPOS no lo tiene: se reporta y no se toca.
+        result.barcodeNoEncontrado!.push({ name: fp.name, barcode: fp.barcode!, price: fp.price });
+        if (dryRun) {
+          // Diagnóstico: ¿qué habría hecho la lógica vieja con este producto?
+          const habria = findManualOverride(fp.name)
+            || (fuzzyBlocklist.has(fp.name.toLowerCase()) ? null : findBestMatch(fp.name));
+          if (habria) habriaMatcheadoPorNombre++;
+        }
+        skippedCount++;
+        continue;
+      } else {
+        // 3. Sin barcode: override manual, luego fuzzy por nombre.
         const manualMatch = findManualOverride(fp.name);
         match = manualMatch || (fuzzyBlocklist.has(fp.name.toLowerCase()) ? null : findBestMatch(fp.name));
       }
@@ -1647,10 +1797,12 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
           if (!fp.name_lower && fp.name) {
             stockData.name_lower = fp.name.trim().toLowerCase();
           }
-          const stockUpdateFn = adminDb
-            ? adminDb.collection('products').doc(fp.id).set(stockData, { merge: true })
-            : setDoc(doc(db, 'products', fp.id), stockData, { merge: true });
-          updatePromises.push(stockUpdateFn.then(() => {}));
+          if (!dryRun) {
+            const stockUpdateFn = adminDb
+              ? adminDb.collection('products').doc(fp.id).set(stockData, { merge: true })
+              : setDoc(doc(db, 'products', fp.id), stockData, { merge: true });
+            updatePromises.push(stockUpdateFn.then(() => {}));
+          }
           stockChangedCount++;
           if (stockChangedCount <= 10) {
             result.logs.push(`   📦 "${fp.name}": stock ${currentInStock ? '✅→❌' : '❌→✅'}`);
@@ -1672,7 +1824,7 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
         }
         priceDropCount++;
         // DATA-03: flaggear para revisión admin en vez de solo skipear
-        if (adminDb) {
+        if (adminDb && !dryRun) {
           const flagData = {
             productId: fp.id, productName: fp.name,
             currentPrice: fp.price, starposPrice,
@@ -1724,10 +1876,12 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
       if (!fp.name_lower && fp.name) {
         updateData.name_lower = fp.name.trim().toLowerCase();
       }
-      const updateFn = adminDb
-        ? adminDb.collection('products').doc(fp.id).set(updateData, { merge: true })
-        : setDoc(doc(db, 'products', fp.id), updateData, { merge: true });
-      updatePromises.push(updateFn.then(() => {}));
+      if (!dryRun) {
+        const updateFn = adminDb
+          ? adminDb.collection('products').doc(fp.id).set(updateData, { merge: true })
+          : setDoc(doc(db, 'products', fp.id), updateData, { merge: true });
+        updatePromises.push(updateFn.then(() => {}));
+      }
 
       updatedCount++;
       if (updatedCount <= 20) {
@@ -1768,8 +1922,18 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
     result.logs.push(`🎉 Sincronización finalizada. Precios actualizados: ${updatedCount}, precio igual: ${samePrice}, stock cambió: ${stockChangedCount}, sin match: ${noMatchCount}, precio bajó (bloqueados): ${priceDropCount}, match por barcode: ${barcodeMatchCount}, stock manual protegido: ${manualStockSkipped}, precio manual protegido: ${manualPriceSkipped}.`);
     result.noMatchNames = noMatchNames;
 
+    const sinEncontrar = result.barcodeNoEncontrado!.length;
+    if (sinEncontrar > 0) {
+      result.logs.push(`🔎 ${sinEncontrar} productos tienen código de barras pero StarPOS no lo conoce: no se tocan (antes se adivinaba el precio por nombre).`);
+    }
+    if (dryRun) {
+      result.habriaMatcheadoPorNombre = habriaMatcheadoPorNombre;
+      result.logs.push(`   De esos ${sinEncontrar}, ${habriaMatcheadoPorNombre} habrían matcheado por nombre/override con la lógica vieja.`);
+      result.logs.push('--- PRUEBA EN SECO: no se escribió nada. ---');
+    }
+
     // Guardar timestamp de última sincronización exitosa para alertas en frontend
-    if (adminDb && updatedCount + samePrice + stockChangedCount > 0) {
+    if (adminDb && !dryRun && updatedCount + samePrice + stockChangedCount > 0) {
       try {
         await adminDb.collection('settings').doc('starpos_sync_state').set({
           lastSyncSuccess: new Date().toISOString(),

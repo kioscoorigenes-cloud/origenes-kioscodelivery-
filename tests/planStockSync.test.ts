@@ -1,0 +1,118 @@
+import { describe, it, expect } from 'vitest';
+import { planStockSync } from '../src/services/starpos';
+import type { StarPOSStockRow } from '../src/services/starpos';
+
+const row = (code: string, units: number, name = code): StarPOSStockRow => ({
+  units,
+  units2: 0,
+  location: { id: '0', name: 'General' },
+  product: { id: `uuid-${code}`, code, name },
+});
+
+describe('planStockSync', () => {
+  it('actualiza stockQty e inStock cuando StarPOS tiene stock de sobra', () => {
+    const plan = planStockSync(
+      [{ id: '1', name: 'Coca 500', barcode: '7790001', stockQty: 2, inStock: false }],
+      [row('7790001', 20)]
+    );
+    expect(plan.updates).toHaveLength(1);
+    expect(plan.updates[0].stockDespues).toBe(20);
+    expect(plan.updates[0].inStockDespues).toBe(true);
+    expect(plan.reactivados).toHaveLength(1);
+  });
+
+  it('oculta el producto cuando queda 1 unidad o menos (umbral = 1)', () => {
+    const plan = planStockSync(
+      [{ id: '1', name: 'Mirinda', barcode: '7790002', stockQty: 10, inStock: true }],
+      [row('7790002', 1)]
+    );
+    expect(plan.updates[0].stockDespues).toBe(1);
+    expect(plan.updates[0].inStockDespues).toBe(false);
+    expect(plan.ocultados).toHaveLength(1);
+  });
+
+  it('deja visible el producto con 2 unidades (antes se ocultaba con umbral 3)', () => {
+    const plan = planStockSync(
+      [{ id: '1', name: 'Naucete', barcode: '7790011', stockQty: 10, inStock: true }],
+      [row('7790011', 2)]
+    );
+    expect(plan.updates[0].stockDespues).toBe(2);
+    expect(plan.updates[0].inStockDespues).toBe(true);
+    expect(plan.ocultados).toHaveLength(0);
+  });
+
+  it('NO escribe nada cuando StarPOS reporta unidades negativas', () => {
+    const plan = planStockSync(
+      [{ id: '1', name: 'Curitas', barcode: '7790003', stockQty: 5, inStock: true }],
+      [row('7790003', -4)]
+    );
+    expect(plan.updates).toHaveLength(0);
+    expect(plan.negativos).toEqual([{ name: 'Curitas', barcode: '7790003', units: -4 }]);
+  });
+
+  it('respeta manualStockOverride y no toca el producto', () => {
+    const plan = planStockSync(
+      [{ id: '1', name: 'Manual', barcode: '7790004', stockQty: 99, inStock: true, manualStockOverride: true }],
+      [row('7790004', 0)]
+    );
+    expect(plan.updates).toHaveLength(0);
+    expect(plan.saltadosPorOverride).toHaveLength(1);
+    expect(plan.saltadosPorOverride[0].units).toBe(0);
+  });
+
+  it('no toca productos que no están en CurrentStock', () => {
+    const plan = planStockSync(
+      [{ id: '1', name: 'Fantasma', barcode: '9999999', stockQty: 7, inStock: true }],
+      [row('7790005', 10)]
+    );
+    expect(plan.updates).toHaveLength(0);
+    expect(plan.sinRegistroEnStarPOS).toBe(1);
+    expect(plan.sinProductoEnTienda).toBe(1);
+  });
+
+  it('no escribe cuando el stock ya coincide', () => {
+    const plan = planStockSync(
+      [{ id: '1', name: 'Igual', barcode: '7790006', stockQty: 12, inStock: true }],
+      [row('7790006', 12)]
+    );
+    expect(plan.updates).toHaveLength(0);
+    expect(plan.sinCambios).toBe(1);
+  });
+
+  it('matchea por id del documento cuando el id es un código de barras', () => {
+    const plan = planStockSync(
+      [{ id: '1784820615830', name: 'tulipan tatto', stockQty: 0, inStock: false }],
+      [row('1784820615830', 15)]
+    );
+    expect(plan.updates).toHaveLength(1);
+    expect(plan.updates[0].stockDespues).toBe(15);
+  });
+
+  it('suma unidades si el mismo código viene en varias ubicaciones', () => {
+    const plan = planStockSync(
+      [{ id: '1', name: 'Dos depos', barcode: '7790007', stockQty: 0, inStock: false }],
+      [row('7790007', 4), row('7790007', 6)]
+    );
+    expect(plan.updates[0].stockDespues).toBe(10);
+  });
+
+  it('trata stockQty ausente como "sin dato" y escribe el valor de StarPOS', () => {
+    const plan = planStockSync(
+      [{ id: '1', name: 'Sin dato', barcode: '7790008', inStock: true }],
+      [row('7790008', 8)]
+    );
+    expect(plan.updates[0].stockAntes).toBeNull();
+    expect(plan.updates[0].stockDespues).toBe(8);
+  });
+
+  it('nunca produce un stockQty negativo', () => {
+    const plan = planStockSync(
+      [
+        { id: '1', name: 'Cero', barcode: '7790009', stockQty: 5, inStock: true },
+        { id: '2', name: 'Negativo', barcode: '7790010', stockQty: 5, inStock: true },
+      ],
+      [row('7790009', 0), row('7790010', -1)]
+    );
+    for (const u of plan.updates) expect(u.stockDespues).toBeGreaterThanOrEqual(0);
+  });
+});

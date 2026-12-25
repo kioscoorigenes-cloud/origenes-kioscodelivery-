@@ -579,8 +579,21 @@ export function starposRoutes({ firestoreDb }: { firestoreDb: Firestore }): Rout
         pricesResult.logs.push(`⚠️ Error al sincronizar precios: ${pmsg}`);
       }
 
-      // success: true si al menos una de las dos operaciones funcionó
-      const overallSuccess = salesResult.success || pricesResult.success;
+      // 3. Sync de stock desde /v1/CurrentStock. Va ÚLTIMO a propósito:
+      // StarPOS es la fuente de verdad del stock, así que sus unidades pisan
+      // lo que hayan dejado los pasos anteriores.
+      let stockResult: { success: boolean; syncedCount: number; logs: string[]; plan?: any } = {
+        success: false, syncedCount: 0, logs: []
+      };
+      try {
+        stockResult = await syncStockFromStarPOS();
+      } catch (stockErr: unknown) {
+        const stmsg = stockErr instanceof Error ? stockErr.message : String(stockErr);
+        stockResult.logs.push(`⚠️ Error al sincronizar stock: ${stmsg}`);
+      }
+
+      // success: true si al menos una de las tres operaciones funcionó
+      const overallSuccess = salesResult.success || pricesResult.success || stockResult.success;
 
       return res.json({
         success: overallSuccess,
@@ -589,9 +602,13 @@ export function starposRoutes({ firestoreDb }: { firestoreDb: Firestore }): Rout
         closedCashFetched: salesResult.closedCashFetched,
         stockReductions: salesResult.stockReductions.length,
         pricesUpdated: pricesResult.updatedCount,
+        stockUpdated: stockResult.syncedCount,
+        stockOcultados: stockResult.plan?.ocultados?.length ?? 0,
+        stockNegativos: stockResult.plan?.negativos?.length ?? 0,
         salesSuccess: salesResult.success,
         pricesSuccess: pricesResult.success,
-        logs: [...salesResult.logs, "---", ...pricesResult.logs],
+        stockSuccess: stockResult.success,
+        logs: [...salesResult.logs, "---", ...pricesResult.logs, "---", ...stockResult.logs],
         noMatch: pricesResult.noMatchNames || []
       });
     } catch (err: unknown) {
