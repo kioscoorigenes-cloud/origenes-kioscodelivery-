@@ -9,3 +9,6 @@ coverage/
 
 # Repo git suelto que quedo dentro de la carpeta; no es parte de la app.
 origenes kiosco/
+
+# Backups de datos (nombres de productos, etc). Nunca al repo.
+backups/
