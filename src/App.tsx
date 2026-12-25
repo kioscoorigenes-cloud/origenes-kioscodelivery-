@@ -235,6 +235,7 @@ export default function App() {
   const [deliveryZones, setDeliveryZones] = useState<DeliveryZone[]>([]);
   const [combos, setCombos] = useState<Combo[]>([]);
   const [deliveryCutoffHour, setDeliveryCutoffHour] = useState<number>(21);
+  const [lastSyncSuccess, setLastSyncSuccess] = useState<string | null>(null);
 
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, (user) => {
@@ -578,6 +579,15 @@ export default function App() {
       console.warn("Settings check read restriction: ", error.message);
     });
 
+    const unsubSyncState = onSnapshot(doc(db, 'settings', 'starpos_sync_state'), (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        if (typeof data.lastSyncSuccess === 'string') {
+          setLastSyncSuccess(data.lastSyncSuccess);
+        }
+      }
+    }, () => { /* ignore read errors for non-admin */ });
+
     return () => {
       unsubProducts();
       unsubOrders();
@@ -585,6 +595,7 @@ export default function App() {
       unsubZones();
       unsubCombos();
       unsubSettings();
+      unsubSyncState();
     };
   }, []);
 
@@ -1056,6 +1067,7 @@ export default function App() {
             hasMoreProducts={hasMore}
             loadMoreProducts={loadMoreProducts}
             deliveryCutoffHour={deliveryCutoffHour}
+            lastSyncSuccess={lastSyncSuccess}
           />
         ) : (
           <Suspense fallback={

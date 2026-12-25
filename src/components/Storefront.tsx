@@ -55,6 +55,7 @@ interface StorefrontProps {
   loadMoreProducts?: () => void;
   productsStatus?: 'loading' | 'ready' | 'error' | 'loadingMore';
   deliveryCutoffHour?: number;
+  lastSyncSuccess?: string | null;
 }
 
 /** Firestore Timestamp o cualquier valor que pueda representar una fecha */
@@ -186,7 +187,8 @@ export const Storefront: React.FC<StorefrontProps> = ({
   hasMoreProducts,
   loadMoreProducts,
   productsStatus,
-  deliveryCutoffHour
+  deliveryCutoffHour,
+  lastSyncSuccess
 }) => {
   // Combos que se muestran: los cargados desde el panel (Firestore) tienen
   // prioridad; si no hay ninguno, se usa la lista fija del codigo (COMBOS).
@@ -653,12 +655,14 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
     setShowingStoreAddForm(false);
   };
 
-  // Quick toggle in-place stock
+  // Quick toggle in-place stock (con manualStockOverride para que el sync no lo pise)
   const handleQuickToggleInStock = (p: Product) => {
     if (onUpdateProduct) {
       onUpdateProduct({
         ...p,
-        inStock: !p.inStock
+        inStock: !p.inStock,
+        manualStockOverride: true,
+        manualStockOverrideAt: new Date().toISOString(),
       });
     }
   };
@@ -1576,6 +1580,21 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
           </button>
         </div>
       )}
+
+      {/* Alerta admin: sync desactualizado */}
+      {isAdmin && lastSyncSuccess && (() => {
+        const hoursSince = (Date.now() - new Date(lastSyncSuccess).getTime()) / (1000 * 60 * 60);
+        if (hoursSince < 2) return null;
+        const h = Math.floor(hoursSince);
+        return (
+          <div className="bg-amber-500/90 text-white font-sans text-xs py-2 px-4 shadow-md font-bold flex items-center gap-2 relative z-50 shrink-0">
+            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+            <p className="leading-tight text-[11px]">
+              Sync con StarPOS lleva {h}h sin funcionar. Los precios y stock pueden estar desactualizados. Verificá que la PC del kiosco y Tailscale estén encendidos.
+            </p>
+          </div>
+        );
+      })()}
 
       {/* Branded PWA Install Promo Banner */}
       {showInstallBanner && (

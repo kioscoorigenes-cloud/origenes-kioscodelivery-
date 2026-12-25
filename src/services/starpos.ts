@@ -1623,12 +1623,15 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
         samePrice++;
         // Aunque el precio sea igual, si el stock cambió hay que actualizar
         // IMPORTANTE: respetar manualStockOverride — si el admin forzó el stock, no tocar
-        // IMPORTANTE: si el producto tiene stockQty local (gestionado por ventas), no sobrescribir
-        // con el booleano de StarPOS — el dato numérico local es más preciso
+        // Stock = StarPOS + umbral local, gana el más restrictivo: ocultamos si
+        // CUALQUIERA de las dos fuentes dice que queda poco. StarPOS marca in_stock
+        // cuando quedan 1-2 unidades, pero su campo puede no venir en el catálogo
+        // (y entonces queda true por defecto), así que el conteo local que mantienen
+        // los tickets sigue actuando de red de seguridad.
         const hasManualOverrideSamePrice = fp.manualStockOverride === true;
         const currentInStock = typeof fp.inStock === 'boolean' ? fp.inStock : false;
-        const hasLocalStock = typeof (fp as any).stockQty === 'number';
-        const resolvedInStock = hasLocalStock ? currentInStock : match.inStock;
+        const localQtySamePrice = typeof (fp as any).stockQty === 'number' ? (fp as any).stockQty : null;
+        const resolvedInStock = match.inStock && (localQtySamePrice === null || localQtySamePrice > LOW_STOCK_THRESHOLD);
         if (hasManualOverrideSamePrice) {
           // Admin forzó el stock manualmente — no tocar aunque StarPOS diga distinto
           manualStockSkipped++;
@@ -1685,12 +1688,16 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
       // Actualizar precio y stock desde StarPOS — no tocar nada más (fotos, nombre, categoría)
       // Si no tiene categoría, intentar asignarla automáticamente por nombre
       // Usar set+merge en vez de update para no fallar si el doc no existe aún
-      // IMPORTANTE: si tiene stockQty local (ventas descontaron), respetar ese dato sobre el booleano de StarPOS
+      // Stock = StarPOS + umbral local, gana el más restrictivo: ocultamos si
+      // CUALQUIERA de las dos fuentes dice que queda poco. StarPOS marca in_stock
+      // cuando quedan 1-2 unidades, pero su campo puede no venir en el catálogo
+      // (y entonces queda true por defecto), así que el conteo local que mantienen
+      // los tickets sigue actuando de red de seguridad.
       // Respetar overrides manuales del admin
       const hasManualOverride = fp.manualStockOverride === true;
       const hasManualPriceOverride = fp.manualPriceOverride === true;
-      const hasLocalStockQty = typeof (fp as any).stockQty === 'number';
-      const resolvedStock = hasLocalStockQty ? (typeof fp.inStock === 'boolean' ? fp.inStock : false) : match.inStock;
+      const localQty = typeof (fp as any).stockQty === 'number' ? (fp as any).stockQty : null;
+      const resolvedStock = match.inStock && (localQty === null || localQty > LOW_STOCK_THRESHOLD);
 
       // Si el admin fijó el precio manualmente, no sobreescribir
       if (hasManualPriceOverride) {
@@ -1759,6 +1766,20 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
     }
     result.logs.push(`🎉 Sincronización finalizada. Precios actualizados: ${updatedCount}, precio igual: ${samePrice}, stock cambió: ${stockChangedCount}, sin match: ${noMatchCount}, precio bajó (bloqueados): ${priceDropCount}, match por barcode: ${barcodeMatchCount}, stock manual protegido: ${manualStockSkipped}, precio manual protegido: ${manualPriceSkipped}.`);
     result.noMatchNames = noMatchNames;
+
+    // Guardar timestamp de última sincronización exitosa para alertas en frontend
+    if (adminDb && updatedCount + samePrice + stockChangedCount > 0) {
+      try {
+        await adminDb.collection('settings').doc('starpos_sync_state').set({
+          lastSyncSuccess: new Date().toISOString(),
+          lastSyncUpdated: updatedCount,
+          lastSyncStockChanged: stockChangedCount,
+          lastSyncTotal: firestoreProducts.length,
+        }, { merge: true });
+      } catch (e: any) {
+        result.logs.push(`⚠️ No se pudo guardar lastSyncSuccess: ${e.message}`);
+      }
+    }
   } catch (error: unknown) {
     result.success = false;
     const msg = error instanceof Error ? error.message : String(error);
