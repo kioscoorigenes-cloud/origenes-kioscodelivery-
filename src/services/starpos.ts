@@ -935,6 +935,13 @@ export function planStockSync(
   const barcodesUsados = new Set<string>();
 
   for (const p of productos) {
+    // Sin id de documento no se puede escribir: un path vacío voltea el lote
+    // entero de 400. Se descarta antes de llegar al batch.
+    if (typeof p.id !== 'string' || p.id.trim() === '') {
+      plan.sinRegistroEnStarPOS++;
+      continue;
+    }
+
     // Match por el campo barcode; si no hay, por el id del doc cuando tiene
     // forma de código de barras (algunos productos se cargaron así).
     const porCampo = normBarcode(p.barcode);
@@ -1021,12 +1028,15 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
 
     // Leer los productos de Firestore conservando el id del documento
     const productos: ProductoParaStock[] = [];
+    // OJO: el id del documento va DESPUÉS del spread. Varios productos tienen
+    // un campo `id` numérico en sus datos que, si se esparce último, pisa el id
+    // real del documento y deja un documentPath inválido.
     if (adminDb) {
       const snap = await adminDb.collection('products').get();
-      snap.forEach(d => productos.push({ id: d.id, ...(d.data() as Record<string, unknown>) } as ProductoParaStock));
+      snap.forEach(d => productos.push({ ...(d.data() as Record<string, unknown>), id: d.id } as ProductoParaStock));
     } else {
       const snap = await getDocs(collection(db, 'products'));
-      snap.forEach(d => productos.push({ id: d.id, ...(d.data() as Record<string, unknown>) } as ProductoParaStock));
+      snap.forEach(d => productos.push({ ...(d.data() as Record<string, unknown>), id: d.id } as ProductoParaStock));
     }
     result.logs.push(`Leídos ${productos.length} productos de Firestore.`);
 

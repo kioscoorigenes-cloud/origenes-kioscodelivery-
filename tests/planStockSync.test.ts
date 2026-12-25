@@ -105,6 +105,21 @@ describe('planStockSync', () => {
     expect(plan.updates[0].stockDespues).toBe(8);
   });
 
+  it('descarta productos sin id de documento (un path vacío voltea el lote entero)', () => {
+    const plan = planStockSync(
+      [
+        { id: '', name: 'Sin id', barcode: '7790012', stockQty: 0, inStock: false },
+        { id: '   ', name: 'Id en blanco', barcode: '7790013', stockQty: 0, inStock: false },
+        { id: undefined as any, name: 'Id ausente', barcode: '7790014', stockQty: 0, inStock: false },
+        { id: '5', name: 'Id valido', barcode: '7790015', stockQty: 0, inStock: false },
+      ],
+      [row('7790012', 20), row('7790013', 20), row('7790014', 20), row('7790015', 20)]
+    );
+    expect(plan.updates).toHaveLength(1);
+    expect(plan.updates[0].id).toBe('5');
+    for (const u of plan.updates) expect(u.id.trim()).not.toBe('');
+  });
+
   it('nunca produce un stockQty negativo', () => {
     const plan = planStockSync(
       [
