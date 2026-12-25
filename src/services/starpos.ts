@@ -1210,7 +1210,7 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
       return result;
     }
 
-    // Filtrar productos con precio válido (in_stock no se usa en esta instalación de StarPOS)
+    // Filtrar productos con precio válido. La API de StarPOS no manda in_stock (verificado dic 2026).
     const validProducts = starposProducts.filter(sp => sp && sp.name);
     result.logs.push(`📦 ${validProducts.length} productos con nombre (de ${starposProducts.length} totales).`);
     result.totalFetched = validProducts.length;
@@ -1243,7 +1243,7 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
       // Filtrar precios absurdamente bajos: en Argentina (2024+) nada del kiosco cuesta
       // menos de $500. StarPOS tiene miles de productos con precios basura.
       if (price !== null && price >= 500) {
-        const inStock = sp.in_stock !== false;
+        const inStock = sp.in_stock !== false; // siempre true: el campo no viene en la API
         starposItems.push({ name: sp.name, normName: normalizeName(sp.name), price, inStock });
 
         // Indexar por barcode: campo "code" directo en la API, o products_codes[].code
@@ -1624,10 +1624,10 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
         // Aunque el precio sea igual, si el stock cambió hay que actualizar
         // IMPORTANTE: respetar manualStockOverride — si el admin forzó el stock, no tocar
         // Stock = StarPOS + umbral local, gana el más restrictivo: ocultamos si
-        // CUALQUIERA de las dos fuentes dice que queda poco. StarPOS marca in_stock
-        // cuando quedan 1-2 unidades, pero su campo puede no venir en el catálogo
-        // (y entonces queda true por defecto), así que el conteo local que mantienen
-        // los tickets sigue actuando de red de seguridad.
+        // CUALQUIERA de las dos fuentes dice que queda poco. OJO: verificado con un
+        // volcado de /v1/Products (dic 2026): la API de StarPOS NO manda in_stock
+        // ni ninguna cantidad, así que match.inStock es siempre true y en la práctica
+        // manda el conteo local (stockQty) que mantienen los tickets.
         const hasManualOverrideSamePrice = fp.manualStockOverride === true;
         const currentInStock = typeof fp.inStock === 'boolean' ? fp.inStock : false;
         const localQtySamePrice = typeof (fp as any).stockQty === 'number' ? (fp as any).stockQty : null;
@@ -1690,10 +1690,10 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
       // Si no tiene categoría, intentar asignarla automáticamente por nombre
       // Usar set+merge en vez de update para no fallar si el doc no existe aún
       // Stock = StarPOS + umbral local, gana el más restrictivo: ocultamos si
-      // CUALQUIERA de las dos fuentes dice que queda poco. StarPOS marca in_stock
-      // cuando quedan 1-2 unidades, pero su campo puede no venir en el catálogo
-      // (y entonces queda true por defecto), así que el conteo local que mantienen
-      // los tickets sigue actuando de red de seguridad.
+      // CUALQUIERA de las dos fuentes dice que queda poco. OJO: verificado con un
+      // volcado de /v1/Products (dic 2026): la API de StarPOS NO manda in_stock
+      // ni ninguna cantidad, así que match.inStock es siempre true y en la práctica
+      // manda el conteo local (stockQty) que mantienen los tickets.
       // Respetar overrides manuales del admin
       const hasManualOverride = fp.manualStockOverride === true;
       const hasManualPriceOverride = fp.manualPriceOverride === true;

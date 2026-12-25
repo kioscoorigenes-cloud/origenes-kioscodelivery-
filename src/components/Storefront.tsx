@@ -266,7 +266,9 @@ export const Storefront: React.FC<StorefrontProps> = ({
         const inMemoryResults: Product[] = products.filter(p => {
           if (HIDDEN_CATS.has(p.cat)) return false;
           if (currentCat !== 'all' && currentCat !== 'favorites' && p.cat !== currentCat) return false;
-          const pName = (p.name_lower || p.name?.toLowerCase() || '');
+          // keywords guarda el nombre genérico viejo ("yerba", "vino") para que
+          // la búsqueda siga encontrando productos renombrados desde StarPOS.
+          const pName = (p.name_lower || p.name?.toLowerCase() || '') + ' ' + (p.keywords || '');
           return searchWords.every(w => pName.includes(w));
         });
 
@@ -845,6 +847,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
         list = list.filter(p => 
           p.name.toLowerCase().includes(q) || 
           p.brand.toLowerCase().includes(q) || 
+          (p.keywords && p.keywords.includes(q)) ||
           (p.desc && p.desc.toLowerCase().includes(q))
         );
       }

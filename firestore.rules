@@ -55,7 +55,9 @@ service cloud.firestore {
              (p.get('manualStockOverride', false) is bool) &&
              (p.get('manualStockOverrideAt', '') is string) &&
              (p.get('manualPriceOverride', false) is bool) &&
-             (p.get('manualPriceOverrideAt', '') is string);
+             (p.get('manualPriceOverrideAt', '') is string) &&
+             (p.get('stockQty', 0) is number) &&
+             (p.get('keywords', '') is string) && p.get('keywords', '').size() <= 200;
     }
 
      // Whitelist of the only fields an order document may ever contain.

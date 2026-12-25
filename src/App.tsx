@@ -91,6 +91,12 @@ function sanitizeProductForWrite(p: Product | Record<string, any>) {  // CQ-02: 
     clean.codigoFacturador = String(p.codigoFacturador).slice(0, 100);
   if (p.barcode != null && String(p.barcode).trim() !== '')
     clean.barcode = String(p.barcode).slice(0, 50);
+  // stockQty y keywords: setDoc reemplaza el documento entero, así que todo
+  // campo que no esté acá se BORRA al editar o tocar el switch de stock.
+  if (typeof p.stockQty === 'number' && Number.isFinite(p.stockQty) && p.stockQty >= 0)
+    clean.stockQty = Math.floor(p.stockQty);
+  if (typeof p.keywords === 'string' && p.keywords.trim() !== '')
+    clean.keywords = p.keywords.trim().toLowerCase().slice(0, 200);
   if (p.manualStockOverride != null) clean.manualStockOverride = Boolean(p.manualStockOverride);
   if (p.manualStockOverrideAt != null && typeof p.manualStockOverrideAt === 'string')
     clean.manualStockOverrideAt = p.manualStockOverrideAt.slice(0, 30);

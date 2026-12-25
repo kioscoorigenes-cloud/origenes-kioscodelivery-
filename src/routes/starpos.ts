@@ -719,7 +719,9 @@ export function starposRoutes({ firestoreDb }: { firestoreDb: Firestore }): Rout
   // Protegido con cron token (mismo que auto-sync)
   router.post("/populate-barcodes", cronLimiter, async (req, res) => {
     const token = req.headers['x-cron-token'];
-    if (token !== process.env.CRON_SECRET_TOKEN) {
+    const expected = process.env.CRON_SECRET_TOKEN;
+    // Sin el !expected, si faltaba la variable cualquiera entraba sin token.
+    if (!expected || token !== expected) {
       return res.status(401).json({ error: 'Token inválido' });
     }
 

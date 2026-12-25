@@ -18,6 +18,8 @@ export interface Product {
   sku?: string;
   /** Cantidad en stock (unidades disponibles) */
   stockQty?: number;
+  /** Palabras extra para la búsqueda (ej. el nombre genérico viejo: "yerba") */
+  keywords?: string;
   /** ID del impuesto asignado en StarPOS */
   taxId?: number;
   /** Porcentaje de impuesto (ej. 21 para IVA 21%) */
