@@ -152,8 +152,7 @@ const ENVIO_MINIMO = 3000; // pesos mínimos para realizar un envío
 
 // Horarios de atención del kiosco
 const STORE_HOURS = [
-  { open: 7, close: 14 },   // Mañana: 7:00 - 14:00
-  { open: 17, close: 23 },  // Tarde/Noche: 17:00 - 23:00
+  { open: 10, close: 24 },  // Todos los días: 10:00 - 00:00
 ];
 const isStoreOpen = (): boolean => {
   const now = new Date();

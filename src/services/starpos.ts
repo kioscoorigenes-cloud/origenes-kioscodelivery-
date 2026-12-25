@@ -1664,7 +1664,8 @@ export async function pullPricesFromStarPOS(): Promise<SyncPricesResult> {
       // MUCHO menor al actual (>30%), probablemente el match es incorrecto.
       // Bajas moderadas (≤30%) se permiten (pueden ser promociones, correcciones o ajustes).
       const dropPercent = fp.price > 0 ? ((fp.price - starposPrice) / fp.price) * 100 : 0;
-      if (starposPrice < fp.price && fp.price > 0 && dropPercent > 30) {
+      // Si el admin fijó el precio a mano, no se flaggea: el chequeo de precio manual de abajo lo saltea.
+      if (fp.manualPriceOverride !== true && starposPrice < fp.price && fp.price > 0 && dropPercent > 30) {
         skippedCount++;
         if (priceDropNames.length < 15) {
           priceDropNames.push(`${fp.name}: $${fp.price} → $${starposPrice} (SP: ${match.spName})`);
