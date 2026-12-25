@@ -143,6 +143,21 @@ describe('planStockSync', () => {
     expect(plan.sinBarcode[0].price).toBe(0);
   });
 
+  it('guarda si el producto sin barcode se está mostrando en la tienda', () => {
+    // Ordena la cola del escaneo rápido: primero lo que el cliente ya puede pedir.
+    const plan = planStockSync(
+      [
+        { id: '1', name: 'Visible', inStock: true },
+        { id: '2', name: 'Oculto', inStock: false },
+        { id: '3', name: 'Sin el campo' },
+      ],
+      []
+    );
+    expect(plan.sinBarcode.find(s => s.name === 'Visible')!.inStock).toBe(true);
+    expect(plan.sinBarcode.find(s => s.name === 'Oculto')!.inStock).toBe(false);
+    expect(plan.sinBarcode.find(s => s.name === 'Sin el campo')!.inStock).toBe(false);
+  });
+
   it('nunca produce un stockQty negativo', () => {
     const plan = planStockSync(
       [

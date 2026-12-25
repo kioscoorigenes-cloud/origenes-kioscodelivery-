@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { doc, onSnapshot, updateDoc } from 'firebase/firestore';
+import { collection, doc, onSnapshot, query, updateDoc, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { BarcodeCapture } from './BarcodeCapture';
+import { EscaneoRapido } from './EscaneoRapido';
 
 /**
  * Dos listas que deja armadas el sync de StarPOS en settings/starpos_revision:
@@ -13,7 +14,7 @@ import { BarcodeCapture } from './BarcodeCapture';
  *
  * Todo es de solo lectura salvo el botón de cargar código de barras.
  */
-interface SinBarcode { id: string; name: string; price: number }
+interface SinBarcode { id: string; name: string; price: number; inStock?: boolean }
 interface StockNegativo { name: string; barcode: string; units: number }
 
 interface Revision {
@@ -44,12 +45,24 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
   const [busyId, setBusyId] = useState<string | null>(null);
   const [verTodosSinBarcode, setVerTodosSinBarcode] = useState(false);
   const [verTodosNegativos, setVerTodosNegativos] = useState(false);
+  const [escaneando, setEscaneando] = useState(false);
+  // Productos con el precio bloqueado: son los que más urge codificar, porque el
+  // código de barras es justamente lo que destraba su precio.
+  const [prioritarios, setPrioritarios] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     return onSnapshot(
       doc(db, 'settings', 'starpos_revision'),
       snap => { setRev(snap.exists() ? (snap.data() as Revision) : {}); setLoadError(null); },
       err => setLoadError(err.message)
+    );
+  }, []);
+
+  useEffect(() => {
+    return onSnapshot(
+      query(collection(db, 'priceFlagged'), where('reviewed', '==', false)),
+      snap => setPrioritarios(new Set(snap.docs.map(d => String((d.data() as any)?.productId || d.id)))),
+      () => { /* sin flags no hay prioridad: la cola igual funciona */ }
     );
   }, []);
 
@@ -105,7 +118,33 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
           </p>
         </div>
 
-        {totalSinBarcode === 0 ? (
+        {sinBarcode.length > 0 && !escaneando && (
+          <button
+            type="button"
+            onClick={() => setEscaneando(true)}
+            className="w-full min-h-[48px] text-sm font-black rounded-xl bg-[#1E3A5F] text-white"
+          >
+            ⚡ Escaneo rápido ({sinBarcode.length})
+          </button>
+        )}
+
+        {escaneando && (
+          <EscaneoRapido
+            items={sinBarcode}
+            prioritarios={prioritarios}
+            onGuardado={(id, code) => setGuardados(g => ({ ...g, [id]: code }))}
+            onSalir={cargados => {
+              setEscaneando(false);
+              onToast?.(
+                cargados === 0
+                  ? 'Saliste del escaneo rápido sin cargar códigos.'
+                  : `Cargaste ${cargados} ${cargados === 1 ? 'código' : 'códigos'}. El próximo sync les trae precio y stock.`
+              );
+            }}
+          />
+        )}
+
+        {escaneando ? null : totalSinBarcode === 0 ? (
           <p className="text-[11px] text-emerald-700 font-bold bg-emerald-50 border border-emerald-100 rounded-lg px-3 py-2">
             ✓ Todos los productos tienen código de barras.
           </p>

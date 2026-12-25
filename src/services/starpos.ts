@@ -815,6 +815,8 @@ export interface SinBarcode {
   id: string;
   name: string;
   price: number;
+  /** Si hoy se muestra en la tienda. Ordena la cola del escaneo rápido. */
+  inStock: boolean;
 }
 
 export interface StockPlan {
@@ -970,6 +972,7 @@ export function planStockSync(
           id: p.id,
           name: String(p.name || ''),
           price: typeof p.price === 'number' ? p.price : 0,
+          inStock: p.inStock === true,
         });
       }
       plan.sinRegistroEnStarPOS++;
@@ -1319,6 +1322,33 @@ export function decidirFuentePrecio(
   const bc = typeof barcode === 'string' ? barcode.trim() : '';
   if (!bc || !BARCODE_RE.test(bc)) return 'fuzzy';
   return starposConoceBarcode(bc) ? 'barcode' : 'barcode-no-encontrado';
+}
+
+/**
+ * Decide si hay que frenar una baja de precio en vez de aplicarla.
+ *
+ * La regla "en Argentina los precios solo suben" existe para atajar un match
+ * equivocado, no para discutirle el precio a StarPOS. Si el match es por código
+ * de barras no hay ambigüedad posible: es el mismo artículo, así que el precio
+ * de StarPOS se aplica aunque baje mucho (promoción, corrección de carga, etc).
+ *
+ * La protección queda solo donde el match se adivinó: fuzzy por nombre y
+ * overrides manuales, que son los que pueden apuntar a otro producto.
+ *
+ * Un producto con manualPriceOverride tampoco se flaggea: más abajo el sync lo
+ * saltea sin escribir, así que flaggearlo solo ensuciaría la cola de revisión.
+ */
+export function debeBloquearBaja(
+  fuente: 'barcode' | 'barcode-no-encontrado' | 'fuzzy',
+  precioApp: number,
+  precioStarpos: number,
+  manualPriceOverride?: boolean
+): boolean {
+  if (fuente === 'barcode') return false;
+  if (manualPriceOverride === true) return false;
+  if (!(precioApp > 0)) return false;
+  if (!(precioStarpos < precioApp)) return false;
+  return ((precioApp - precioStarpos) / precioApp) * 100 > 30;
 }
 
 /**
@@ -1899,12 +1929,12 @@ export async function pullPricesFromStarPOS(
         continue;
       }
 
-      // PROTECCIÓN: En Argentina los precios generalmente suben. Si StarPOS tiene un precio
-      // MUCHO menor al actual (>30%), probablemente el match es incorrecto.
-      // Bajas moderadas (≤30%) se permiten (pueden ser promociones, correcciones o ajustes).
+      // PROTECCIÓN: si StarPOS tiene un precio MUCHO menor al actual (>30%), el
+      // match puede ser incorrecto. Solo aplica a matches adivinados por nombre:
+      // con barcode el artículo es el mismo y el precio de StarPOS manda.
+      // Ver debeBloquearBaja.
       const dropPercent = fp.price > 0 ? ((fp.price - starposPrice) / fp.price) * 100 : 0;
-      // Si el admin fijó el precio a mano, no se flaggea: el chequeo de precio manual de abajo lo saltea.
-      if (fp.manualPriceOverride !== true && starposPrice < fp.price && fp.price > 0 && dropPercent > 30) {
+      if (debeBloquearBaja(fuente, fp.price, starposPrice, fp.manualPriceOverride)) {
         bloqueadosAhora.add(fp.id);
         skippedCount++;
         if (priceDropNames.length < 15) {
