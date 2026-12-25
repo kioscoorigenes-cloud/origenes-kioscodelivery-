@@ -810,6 +810,13 @@ export interface StockNegative {
   units: number;
 }
 
+/** Producto sin código de barras: el admin lo resuelve escaneándolo. */
+export interface SinBarcode {
+  id: string;
+  name: string;
+  price: number;
+}
+
 export interface StockPlan {
   /** Productos cuyo stockQty o inStock cambia (los únicos que se escriben) */
   updates: StockPlanEntry[];
@@ -821,6 +828,8 @@ export interface StockPlan {
   saltadosPorOverride: { id: string; name: string; barcode: string; units: number }[];
   /** units < 0 en StarPOS: stock no confiable, no se escribe nada */
   negativos: StockNegative[];
+  /** Productos sin código de barras válido: no se pueden cruzar con StarPOS */
+  sinBarcode: SinBarcode[];
   /** Matcheados cuyo stock ya coincide: no se escribe nada */
   sinCambios: number;
   /** Productos de Firestore sin registro en CurrentStock: no se tocan */
@@ -895,6 +904,7 @@ type ProductoParaStock = {
   id: string;
   name?: string;
   barcode?: string;
+  price?: unknown;
   stockQty?: unknown;
   inStock?: unknown;
   manualStockOverride?: unknown;
@@ -915,6 +925,7 @@ export function planStockSync(
     reactivados: [],
     saltadosPorOverride: [],
     negativos: [],
+    sinBarcode: [],
     sinCambios: 0,
     sinRegistroEnStarPOS: 0,
     sinProductoEnTienda: 0,
@@ -946,9 +957,21 @@ export function planStockSync(
     // forma de código de barras (algunos productos se cargaron así).
     const porCampo = normBarcode(p.barcode);
     const porId = BARCODE_RE.test(String(p.id)) ? String(p.id) : '';
+    // El lookup es permisivo a propósito: si StarPOS conoce el código, se usa
+    // aunque no tenga la forma canónica de 8-14 dígitos (hay ~15 así).
     const barcode = porBarcode.has(porCampo) ? porCampo : (porBarcode.has(porId) ? porId : '');
 
     if (!barcode) {
+      // No se pudo cruzar. Si además no tiene un código con forma usable, el
+      // admin lo puede arreglar escaneándolo; si lo tiene, el problema es que
+      // StarPOS no lo conoce y escanear no cambia nada.
+      if (!BARCODE_RE.test(porCampo) && !porId) {
+        plan.sinBarcode.push({
+          id: p.id,
+          name: String(p.name || ''),
+          price: typeof p.price === 'number' ? p.price : 0,
+        });
+      }
       plan.sinRegistroEnStarPOS++;
       continue;
     }
@@ -1083,8 +1106,28 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
     }
 
     result.syncedCount = updatedCount;
+
+    // Guardar las listas de revisión para el panel de admin. Se calculan acá,
+    // una vez por sync, en vez de recalcularlas en cada carga del panel.
+    // Se recortan para no acercarse al límite de 1 MB por documento.
+    if (adminDb) {
+      const TOPE = 300;
+      try {
+        await adminDb.collection('settings').doc('starpos_revision').set({
+          actualizadoEn: new Date().toISOString(),
+          sinBarcode: plan.sinBarcode.slice(0, TOPE),
+          sinBarcodeTotal: plan.sinBarcode.length,
+          stockNegativo: plan.negativos.slice(0, TOPE),
+          stockNegativoTotal: plan.negativos.length,
+        });
+      } catch (e: any) {
+        result.logs.push(`⚠️ No se pudieron guardar las listas de revisión: ${e.message}`);
+      }
+    }
+
     result.success = true;
     result.logs.push(`🎉 Stock sincronizado. Se actualizaron ${updatedCount} productos.`);
+    result.logs.push(`📋 Para revisar en el panel: ${plan.sinBarcode.length} sin código de barras, ${plan.negativos.length} con stock negativo.`);
   } catch (error: unknown) {
     result.success = false;
     const msg = error instanceof Error ? error.message : String(error);

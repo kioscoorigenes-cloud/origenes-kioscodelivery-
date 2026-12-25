@@ -120,6 +120,29 @@ describe('planStockSync', () => {
     for (const u of plan.updates) expect(u.id.trim()).not.toBe('');
   });
 
+  it('junta los productos sin código de barras válido para que el admin los escanee', () => {
+    const plan = planStockSync(
+      [
+        { id: '1', name: 'Sin codigo', price: 1500, inStock: true },
+        { id: '2', name: 'Codigo corto', barcode: '123', price: 2000, inStock: true },
+        { id: '3', name: 'Codigo con letras', barcode: 'ABC12345', price: 900, inStock: true },
+        { id: '4', name: 'Con codigo', barcode: '7790016', price: 800, inStock: true },
+        { id: '7790580150433', name: 'Id es el codigo', price: 700, inStock: true },
+      ],
+      [row('7790016', 10), row('7790580150433', 10)]
+    );
+    expect(plan.sinBarcode.map(s => s.name)).toEqual(['Sin codigo', 'Codigo corto', 'Codigo con letras']);
+    expect(plan.sinBarcode[0].price).toBe(1500);
+    // El que tiene el código en el id del documento NO cuenta como sin barcode
+    expect(plan.sinBarcode.find(s => s.name === 'Id es el codigo')).toBeUndefined();
+  });
+
+  it('no deja un producto sin barcode fuera de la lista por no tener precio', () => {
+    const plan = planStockSync([{ id: '1', name: 'Sin precio', inStock: true }], []);
+    expect(plan.sinBarcode).toHaveLength(1);
+    expect(plan.sinBarcode[0].price).toBe(0);
+  });
+
   it('nunca produce un stockQty negativo', () => {
     const plan = planStockSync(
       [

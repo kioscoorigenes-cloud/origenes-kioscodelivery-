@@ -22,6 +22,7 @@ import { orderStatusLabel } from '../utils/orderStatus';
 import { authedFetch } from '../utils/authedFetch';
 import { Modal } from './Modal';
 import { PriceFlaggedReview } from './PriceFlaggedReview';
+import { ProductosParaRevisar } from './ProductosParaRevisar';
 import origenesLogo from '../assets/images/origenes_emblem_128.png';
 
 interface TemplateProduct {
@@ -3899,6 +3900,7 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
         {currentTab === 'starpos' && (
           <div className="space-y-4 animate-fade-in text-left">
             <PriceFlaggedReview onToast={showToast} />
+            <ProductosParaRevisar onToast={showToast} />
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
