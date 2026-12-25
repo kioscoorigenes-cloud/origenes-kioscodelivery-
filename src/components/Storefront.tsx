@@ -141,6 +141,13 @@ class MapsErrorBoundary extends Component<MapsErrorBoundaryProps, MapsErrorBound
   }
 }
 
+// Datos de transferencia que ve el cliente. PENDIENTE: cargar los datos reales.
+// Mientras TRANSFER_ALIAS esté vacío, la opción "Transferencia" no se muestra.
+const TRANSFER_TITULAR = '';
+const TRANSFER_ALIAS = '';
+const TRANSFER_CVU = ''; // opcional
+const TRANSFER_ENABLED = TRANSFER_ALIAS.trim() !== '' && TRANSFER_TITULAR.trim() !== '';
+
 const ENVIO_MINIMO = 3000; // pesos mínimos para realizar un envío
 
 // Horarios de atención del kiosco
@@ -519,11 +526,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
             }, [customerPhone, customerLocation, deliveryMode, addressStreet, addressUnit, selectedZoneLabel]);
 
   // Payment Selection States - fully processed on page
-  const [paymentMethod, setPaymentMethod] = useState<'tarjeta_online' | 'transferencia_qr' | 'efectivo'>('tarjeta_online');
-  const [cardNumber, setCardNumber] = useState<string>('');
-  const [cardName, setCardName] = useState<string>('');
-  const [cardExpiry, setCardExpiry] = useState<string>('');
-  const [cardCvv, setCardCvv] = useState<string>('');
+  const [paymentMethod, setPaymentMethod] = useState<'tarjeta_posnet' | 'transferencia_qr' | 'efectivo'>('efectivo');
   const [bankReceiptChecked, setBankReceiptChecked] = useState<boolean>(false);
   // Consentimiento de terminos: se exige antes de enviar el pedido.
   const [aceptaTerminos, setAceptaTerminos] = useState<boolean>(false);
@@ -1321,26 +1324,6 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
     }
 
     // Additional validations based on payment method chosen on the page
-    if (paymentMethod === 'tarjeta_online') {
-      const cleanCard = cardNumber.replace(/\s/g, '');
-      if (cleanCard.length < 15 || cleanCard.length > 19) {
-        setFormError('Número de tarjeta inválido. Debe contener entre 15 y 16 dígitos.');
-        return;
-      }
-      if (!cardName.trim()) {
-        setFormError('Por favor, ingresá el nombre impreso en la tarjeta.');
-        return;
-      }
-      if (!cardExpiry.match(/^(0[1-9]|1[0-2])\/?([0-9]{2})$/)) {
-        setFormError('Fecha de vencimiento inválida. Formato requerido: MM/AA (ej: 12/28).');
-        return;
-      }
-      if (cardCvv.length < 3 || cardCvv.length > 4) {
-        setFormError('Código de seguridad CVV inválido (debe tener 3 o 4 dígitos de control).');
-        return;
-      }
-    }
-
     if (paymentMethod === 'transferencia_qr' && !bankReceiptChecked) {
       setFormError('Por favor, confirmá la realización de la transferencia tildando la casilla.');
       return;
@@ -1366,9 +1349,9 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
       // Determine final labels for our database representation
       let methodLabel = '';
       let statusLabel = 'pendiente';
-      if (paymentMethod === 'tarjeta_online') {
-        methodLabel = 'Tarjeta (Pago Online)';
-        statusLabel = 'aprobado';
+      if (paymentMethod === 'tarjeta_posnet') {
+        methodLabel = 'Tarjeta (posnet al recibir)';
+        statusLabel = 'pendiente';
       } else if (paymentMethod === 'transferencia_qr') {
         methodLabel = 'QR';
         statusLabel = 'pendiente';
@@ -1521,7 +1504,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
       // Sin esto el cupon y el pago QR quedaban aplicados al pedido siguiente.
       setAppliedCoupon(null);
       setCouponInput('');
-      setPaymentMethod('tarjeta_online');
+      setPaymentMethod('efectivo');
       setBankReceiptChecked(false);
       setAceptaTerminos(false);
       setCashAmountPaidWith('');
@@ -1533,29 +1516,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
       // WhatsApp: el aviso del pedido nuevo le entra al local por el panel.
     };
 
-    if (paymentMethod === 'tarjeta_online') {
-      setIsProcessingPayment(true);
-      setPaymentStatusText('Estableciendo conexión encriptada de alta seguridad (SSL 256-bit)...');
-      
-      setTimeout(() => {
-        setPaymentStatusText('Enviando datos confidenciales de la tarjeta...');
-        
-        setTimeout(() => {
-          setPaymentStatusText('Procesando pago neto autoritativo por ' + fmt(finalTotal) + '...');
-          
-          setTimeout(() => {
-            setPaymentStatusText('💳 ¡PAGO APROBADO EXITOSAMENTE! Generando orden...');
-            
-            setTimeout(() => {
-              setIsProcessingPayment(false);
-              executeOrderSubmission();
-            }, 1000);
-          }, 1200);
-        }, 1200);
-      }, 1000);
-    } else {
-      executeOrderSubmission();
-    }
+    executeOrderSubmission();
   };
 
   // navItemClass eliminado — ahora vive en BottomNav.tsx
@@ -2938,18 +2899,19 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                     <label className="text-[10px] font-black text-white/70 uppercase tracking-widest block text-center">
                       💳 Seleccioná tu forma de pago
                     </label>
-                    <div className="grid grid-cols-3 gap-1.5 bg-[#1A1A1A]/60 p-1 rounded-xl text-center">
+                    <div className={`grid ${TRANSFER_ENABLED ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5 bg-[#1A1A1A]/60 p-1 rounded-xl text-center`}>
                       <button
                         type="button"
-                        onClick={() => setPaymentMethod('tarjeta_online')}
+                        onClick={() => setPaymentMethod('tarjeta_posnet')}
                         className={`min-h-[44px] py-2 text-[11px] font-black rounded-lg transition-all cursor-pointer ${
-                          paymentMethod === 'tarjeta_online'
+                          paymentMethod === 'tarjeta_posnet'
                             ? 'bg-[#1E3A5F] text-white shadow-xs'
                             : 'text-[#AAAA9F] hover:text-white/70 hover:bg-[#1A1A1A]/40'
                         }`}
                       >
                         💳 Tarjeta
                       </button>
+                      {TRANSFER_ENABLED && (
                       <button
                         type="button"
                         onClick={selectQRPayment}
@@ -2959,8 +2921,9 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                             : 'text-[#AAAA9F] hover:text-white/70 hover:bg-[#1A1A1A]/40'
                         }`}
                       >
-                        📱 Pago QR
+                        📱 Transferencia
                       </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setPaymentMethod('efectivo')}
@@ -3821,8 +3784,8 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                       <div className="border-t border-[#E8E8E0]/50 pt-2">
                         <span className="text-[8.5px] font-black text-[#8B8B80] uppercase tracking-wider block mb-0.5">Forma de Pago</span>
                         <p className="font-bold text-[#1A1A1A] font-sans">
-                          {paymentMethod === 'tarjeta_online' && '💳 Tarjeta de Crédito/Débito'}
-                          {paymentMethod === 'transferencia_qr' && '📱 Pago QR / Transferencia'}
+                          {paymentMethod === 'tarjeta_posnet' && '💳 Tarjeta (pagás al recibir)'}
+                          {paymentMethod === 'transferencia_qr' && '📱 Transferencia'}
                           {paymentMethod === 'efectivo' && '💵 Efectivo (Abonás al recibir)'}
                         </p>
                         {paymentMethod === 'efectivo' && cashAmountPaidWith && (
@@ -4097,18 +4060,19 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                     Método de Pago (Procesado en la Página)
                   </label>
                   
-                  <div className="grid grid-cols-3 gap-1 bg-[#F5F5F0] p-1 rounded-xl text-center">
+                  <div className={`grid ${TRANSFER_ENABLED ? 'grid-cols-3' : 'grid-cols-2'} gap-1 bg-[#F5F5F0] p-1 rounded-xl text-center`}>
                     <button
                       type="button"
-                      onClick={() => setPaymentMethod('tarjeta_online')}
+                      onClick={() => setPaymentMethod('tarjeta_posnet')}
                       className={`min-h-[44px] py-2 text-[11px] font-black rounded-lg transition-all ${
-                        paymentMethod === 'tarjeta_online'
+                        paymentMethod === 'tarjeta_posnet'
                           ? 'bg-white text-[#1A1A1A] shadow border border-[#E8E8E0]'
                           : 'text-[#8B8B80] hover:text-[#1A1A1A]'
                       }`}
                     >
                       💳 Tarjeta
                     </button>
+                    {TRANSFER_ENABLED && (
                     <button
                       type="button"
                       onClick={selectQRPayment}
@@ -4118,8 +4082,9 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                           : 'text-[#8B8B80] hover:text-[#1A1A1A]'
                       }`}
                     >
-                      📱 Pago QR
+                      📱 Transferencia
                     </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('efectivo')}
@@ -4134,149 +4099,26 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                   </div>
 
                   {/* Payment Details Form Panels */}
-                  {paymentMethod === 'tarjeta_online' && (
-                    <div className="space-y-2.5 bg-[#FAFAF8] border border-[#E8E8E0] p-3 rounded-xl">
-                      {/* Security Compliance Notice */}
-                      <div className="bg-[#1E3A5F]/5 border border-[#1E3A5F]/15/60 p-2.5 rounded-lg text-left space-y-1">
-                        <span className="text-[8.5px] uppercase font-black text-white/900 block leading-none">🔒 SIMULACIÓN DE CHECKOUT PROTEGIDA</span>
-                        <p className="text-[9.5px] text-[#1E3A5F] font-semibold leading-relaxed">
-                          Este formulario es un prototipo interactivo seguro. Los datos ingresados se procesan de forma estrictamente local en la memoria de sesión del navegador. Ninguna información de pago es persistida o transmitida externamente.
+                  {paymentMethod === 'tarjeta_posnet' && (
+                    <div className="bg-[#FAFAF8] border border-[#E8E8E0] p-3.5 rounded-xl text-left font-sans">
+                      <div className="bg-[#1E3A5F]/5 border border-[#1E3A5F]/15 p-2.5 rounded-lg">
+                        <span className="text-xs uppercase font-black text-[#1E3A5F] block leading-none">💳 TARJETA DE DÉBITO O CRÉDITO</span>
+                        <p className="text-xs text-[#1E3A5F] font-bold leading-relaxed mt-1">
+                          {deliveryMode === 'envio' ? 'Pagás con tarjeta al recibir tu pedido: el repartidor lleva el posnet.' : 'Pagás con tarjeta al retirar tu pedido en el local.'}
                         </p>
-                      </div>
-
-                      {/* Real-time styled card graphic preview */}
-                      <div className="bg-gradient-to-br from-[#1E3A5F] to-[#2D5A8A] rounded-xl p-3.5 text-white flex flex-col justify-between h-24 shadow-sm relative overflow-hidden select-none">
-                        <div className="flex justify-between items-start">
-                          <span className="text-[9px] font-black tracking-widest text-white/70">ORÍGENES CARD</span>
-                          <span className="text-xs italic font-extrabold text-white/90">VISA</span>
-                        </div>
-                        <div className="text-xs font-mono font-bold tracking-widest text-center my-0.5">
-                          {cardNumber ? cardNumber : '•••• •••• •••• ••••'}
-                        </div>
-                        <div className="flex justify-between text-[8px] tracking-wider uppercase font-extrabold text-white/80 leading-none">
-                          <span className="truncate max-w-[120px]">{cardName ? cardName : 'NOMBRE IMPRESO'}</span>
-                          <span>VENCE: {cardExpiry ? cardExpiry : 'MM/AA'}</span>
-                        </div>
-                        <span className="absolute right-3.5 top-8 w-6 h-5 bg-[#E8A838] opacity-20 rounded-sm"></span>
-                      </div>
-
-                      {/* Card inputs */}
-                      <div className="space-y-2 text-xs">
-                        <div>
-                          <label htmlFor="checkout-card-number" className="sr-only">Número de tarjeta (16 dígitos)</label>
-                          <input 
-                            id="checkout-card-number"
-                            type="text" 
-                            inputMode="numeric"
-                            autoComplete="cc-number"
-                            maxLength={19}
-                            placeholder="Número de Tarjeta (16 dígitos)"
-                            value={cardNumber}
-                            onChange={(e) => {
-                              // Auto format 4-digit spacings
-                              const val = e.target.value.replace(/[^\d]/g, '').replace(/(.{4})/g, '$1 ').trim();
-                              setCardNumber(val);
-                            }}
-                            className="w-full px-3 py-2 bg-white border border-[#E8E8E0] rounded-lg text-[11px] font-medium outline-none focus:ring-1 focus:ring-[#1E3A5F]"
-                          />
-                        </div>
-                        <div>
-                          <label htmlFor="checkout-card-name" className="sr-only">Nombre impreso en la tarjeta</label>
-                          <input 
-                            id="checkout-card-name"
-                            type="text" 
-                            autoComplete="cc-name"
-                            placeholder="Nombre impreso en Tarjeta"
-                            value={cardName}
-                            onChange={(e) => setCardName(e.target.value.toUpperCase())}
-                            className="w-full px-3 py-2 bg-white border border-[#E8E8E0] rounded-lg text-[11px] font-medium outline-none focus:ring-1 focus:ring-[#1E3A5F]"
-                          />
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <label htmlFor="checkout-card-expiry" className="sr-only">Vencimiento de la tarjeta (MM/AA)</label>
-                          <input 
-                            id="checkout-card-expiry"
-                            type="text" 
-                            inputMode="numeric"
-                            autoComplete="cc-exp"
-                            maxLength={5}
-                            placeholder="MM/AA"
-                            value={cardExpiry}
-                            onChange={(e) => {
-                              let val = e.target.value;
-                              if (val.length === 2 && !val.includes('/')) val += '/';
-                              setCardExpiry(val);
-                            }}
-                            className="px-3 py-2 bg-white border border-[#E8E8E0] rounded-lg text-[11px] font-medium outline-none focus:ring-1 focus:ring-[#1E3A5F] text-center"
-                          />
-                          <label htmlFor="checkout-card-cvv" className="sr-only">Código de seguridad CVV</label>
-                          <input 
-                            id="checkout-card-cvv"
-                            type="password" 
-                            inputMode="numeric"
-                            autoComplete="cc-csc"
-                            maxLength={4}
-                            placeholder="CVV (Seguridad)"
-                            value={cardCvv}
-                            onChange={(e) => setCardCvv(e.target.value.replace(/[^\d]/g, ''))}
-                            className="px-3 py-2 bg-white border border-[#E8E8E0] rounded-lg text-[11px] font-medium outline-none focus:ring-1 focus:ring-[#1E3A5F] text-center"
-                          />
-                        </div>
+                        <p className="text-[10.5px] text-[#555555] font-semibold leading-relaxed mt-1">No te pedimos los datos de tu tarjeta en la app.</p>
                       </div>
                     </div>
                   )}
 
                   {paymentMethod === 'transferencia_qr' && (
                     <div className="bg-[#FAFAF8] border border-[#E8E8E0] p-3.5 rounded-xl space-y-3.5">
-                      {/* Visual QR Code Display */}
-                      <div className="flex flex-col items-center justify-center bg-white p-4 rounded-xl border border-[#F0F0E8] shadow-xs gap-2">
-                        <div className="w-32 h-32 border-4 border-[#1A1A1A] bg-white p-2 rounded-lg flex items-center justify-center relative overflow-hidden group">
-                          {/* Simulated QR Code matrix using nice CSS sub-grids */}
-                          <div className="w-full h-full grid grid-cols-5 grid-rows-5 gap-1.5 p-1">
-                            {/* Position Detection patterns */}
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                            <div className="bg-white"></div>
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                            
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                            <div className="bg-[#1A1A1A]/40 rounded-sm"></div>
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                            <div className="bg-[#1A1A1A]/60 rounded-sm"></div>
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                            
-                            <div className="bg-white"></div>
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                            <div className="bg-white"></div>
-                            <div className="bg-white"></div>
-                            
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                            <div className="bg-white"></div>
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                            
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                            <div className="bg-white"></div>
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                            <div className="bg-[#1A1A1A] rounded-sm"></div>
-                          </div>
-                          {/* Tiny logo badge centered inside the QR box */}
-                          <div className="absolute inset-0 m-auto w-7 h-7 bg-white rounded-md border border-[#E8E8E0] shadow flex items-center justify-center text-[8px] font-black text-[#1E3A5F] tracking-tighter">
-                            MP
-                          </div>
-                        </div>
-                        <p className="text-[10px] text-[#8B8B80] font-extrabold uppercase tracking-wide">Escanear QR de Pago</p>
-                      </div>
-
                       <div className="bg-white p-3 rounded-xl border border-[#F0F0E8] space-y-1.5 text-[10.5px] font-semibold text-[#333333] text-left">
-                        <p className="text-[#8B8B80] font-bold uppercase tracking-wider text-[8.5px] leading-none mb-1">Datos de Mercado Pago</p>
-                        <p>👤 <b>Titular:</b> Orígenes Kiosco S.A.</p>
-                        <p>🎯 <b>Alias CVU:</b> <span className="bg-[#1E3A5F]/5 text-[#1E3A5F] px-1.5 py-0.5 rounded font-black border border-[#1E3A5F]/15 text-[10.5px] inline-block font-mono select-all">origenes.ushuaia</span></p>
-                        <p>🏦 <b>CVU:</b> <span className="text-[10px] font-mono select-all block mt-0.5 bg-[#FAFAF8] p-1 text-[#555555] rounded">0000003100012345678901</span></p>
+                        <p className="text-[#8B8B80] font-bold uppercase tracking-wider text-[8.5px] leading-none mb-1">Datos para transferir</p>
+                        <p>👤 <b>Titular:</b> {TRANSFER_TITULAR}</p>
+                        <p>🎯 <b>Alias:</b> <span className="bg-[#1E3A5F]/5 text-[#1E3A5F] px-1.5 py-0.5 rounded font-black border border-[#1E3A5F]/15 text-[10.5px] inline-block font-mono select-all">{TRANSFER_ALIAS}</span></p>
+                        {TRANSFER_CVU && <p>🏦 <b>CVU/CBU:</b> <span className="text-[10px] font-mono select-all block mt-0.5 bg-[#FAFAF8] p-1 text-[#555555] rounded">{TRANSFER_CVU}</span></p>}
+                        <p className="text-[10px] text-[#8B8B80] font-semibold">Transferí el total y el local confirma el pago antes de preparar tu pedido.</p>
                       </div>
 
                       <div className="flex items-start gap-2.5 p-2 bg-[#FAFAF8] border border-[#F0F0E8] hover:bg-[#F5F5F0]/80 transition-colors rounded-xl cursor-pointer">
