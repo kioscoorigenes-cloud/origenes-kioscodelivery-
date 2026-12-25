@@ -1321,6 +1321,33 @@ export function decidirFuentePrecio(
   return starposConoceBarcode(bc) ? 'barcode' : 'barcode-no-encontrado';
 }
 
+/**
+ * Decide qué flags de priceFlagged dejaron de estar vigentes.
+ *
+ * La colección es un log que se acumula: un flag queda escrito aunque después
+ * el precio de la app suba o StarPOS corrija el suyo. Un flag sigue vigente
+ * solo si su producto volvió a dar una baja > 30% en la corrida actual, que es
+ * lo que indica `bloqueadosAhora`. Los productos borrados nunca están en el set,
+ * así que caen en aResolver, que es lo que queremos.
+ *
+ * El `id` del documento es el fallback de `productId` porque el sync escribe el
+ * flag con `.doc(fp.id)`: los dos coinciden, pero los flags viejos podrían no
+ * tener el campo.
+ */
+export function planReconciliacionFlags(
+  flags: { id: string; productId?: string }[],
+  bloqueadosAhora: Set<string>
+): { aResolver: string[]; vigentes: string[] } {
+  const aResolver: string[] = [];
+  const vigentes: string[] = [];
+  for (const f of flags) {
+    const productId = String(f.productId || f.id);
+    if (bloqueadosAhora.has(productId)) vigentes.push(f.id);
+    else aResolver.push(f.id);
+  }
+  return { aResolver, vigentes };
+}
+
 /** Un producto con barcode válido que StarPOS no conoce. */
 export interface BarcodeNoEncontrado {
   name: string;
@@ -1342,6 +1369,10 @@ export interface SyncPricesResult {
    * nombre/override con la lógica vieja. Mide qué deja de actualizarse.
    */
   habriaMatcheadoPorNombre?: number;
+  /** Flags de priceFlagged que dejaron de estar vigentes y se marcaron revisados solos. */
+  flagsAutoResueltos?: number;
+  /** Flags que siguen vigentes después de la reconciliación. */
+  flagsVigentes?: number;
 }
 
 export async function pullPricesFromStarPOS(
@@ -1777,6 +1808,9 @@ export async function pullPricesFromStarPOS(
     let manualPriceSkipped = 0;
     const noMatchNames: string[] = [];
     const priceDropNames: string[] = [];
+    // Ids que HOY tienen una baja > 30% contra StarPOS. Todo lo que esté en
+    // priceFlagged y no esté acá dejó de estar vigente: se marca revisado solo.
+    const bloqueadosAhora = new Set<string>();
     const updatePromises: Promise<void>[] = [];
 
     for (const fp of firestoreProducts) {
@@ -1871,6 +1905,7 @@ export async function pullPricesFromStarPOS(
       const dropPercent = fp.price > 0 ? ((fp.price - starposPrice) / fp.price) * 100 : 0;
       // Si el admin fijó el precio a mano, no se flaggea: el chequeo de precio manual de abajo lo saltea.
       if (fp.manualPriceOverride !== true && starposPrice < fp.price && fp.price > 0 && dropPercent > 30) {
+        bloqueadosAhora.add(fp.id);
         skippedCount++;
         if (priceDropNames.length < 15) {
           priceDropNames.push(`${fp.name}: $${fp.price} → $${starposPrice} (SP: ${match.spName})`);
@@ -1983,6 +2018,57 @@ export async function pullPricesFromStarPOS(
       result.habriaMatcheadoPorNombre = habriaMatcheadoPorNombre;
       result.logs.push(`   De esos ${sinEncontrar}, ${habriaMatcheadoPorNombre} habrían matcheado por nombre/override con la lógica vieja.`);
       result.logs.push('--- PRUEBA EN SECO: no se escribió nada. ---');
+    }
+
+    // Reconciliar priceFlagged: la colección es un log que se acumula desde que
+    // se creó y nunca se limpiaba, así que la pantalla de "Precios bloqueados"
+    // terminaba mostrando casos que ya se habían resuelto solos (el precio de la
+    // app subió, o StarPOS corrigió el suyo). Acá marcamos revisado todo flag que
+    // ya no corresponda a un bloqueo vigente.
+    //
+    // El criterio es exactamente el mismo que dispara el flag: un producto está
+    // vigente solo si entró en bloqueadosAhora en ESTA corrida. Los productos
+    // borrados nunca están en el set, así que también se resuelven.
+    //
+    // GUARDA: si el matching no funcionó (StarPOS caído, payload raro), el set
+    // queda vacío y resolveríamos todo por error. Por eso exigimos que la corrida
+    // haya matcheado algo antes de tocar un solo flag.
+    const matchingConfiable = barcodeMap.size > 0 && firestoreProducts.length > 0
+      && (barcodeMatchCount + samePrice + updatedCount) > 0;
+
+    if (adminDb && !dryRun && matchingConfiable) {
+      try {
+        const flagSnap = await adminDb.collection('priceFlagged').where('reviewed', '==', false).get();
+        const porId = new Map(flagSnap.docs.map(d => [d.id, d]));
+        const { aResolver, vigentes } = planReconciliacionFlags(
+          flagSnap.docs.map(d => ({ id: d.id, productId: (d.data() as any)?.productId })),
+          bloqueadosAhora
+        );
+
+        for (let i = 0; i < aResolver.length; i += 400) {
+          const batch = adminDb.batch();
+          for (const flagId of aResolver.slice(i, i + 400)) {
+            batch.set(porId.get(flagId)!.ref, {
+              reviewed: true,
+              decision: 'auto_resuelto',
+              reviewedAt: new Date().toISOString(),
+            }, { merge: true });
+          }
+          await batch.commit();
+        }
+
+        result.flagsAutoResueltos = aResolver.length;
+        result.flagsVigentes = vigentes.length;
+        if (aResolver.length > 0) {
+          result.logs.push(`🧹 Precios bloqueados: ${aResolver.length} flags ya no estaban vigentes y se marcaron revisados. Quedan ${result.flagsVigentes} para revisar.`);
+        } else {
+          result.logs.push(`🧹 Precios bloqueados: los ${flagSnap.size} flags pendientes siguen vigentes.`);
+        }
+      } catch (e: any) {
+        result.logs.push(`⚠️ No se pudo reconciliar priceFlagged: ${e.message}`);
+      }
+    } else if (adminDb && !dryRun) {
+      result.logs.push('⚠️ No se reconcilió priceFlagged: el matching de esta corrida no es confiable.');
     }
 
     // Guardar timestamp de última sincronización exitosa para alertas en frontend
