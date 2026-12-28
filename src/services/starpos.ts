@@ -1102,6 +1102,20 @@ export function planStockSync(
     else porBarcode.set(code, { units, name: String(row?.product?.name || '') });
   }
 
+  // Indice id de StarPOS -> unidades. Las filas de CurrentStock traen
+  // product.id, y los ids de los documentos de la app SON esos ids, asi que los
+  // articulos que en StarPOS tienen code corto ("3", "8") en vez de EAN igual se
+  // pueden cruzar. No hace falta pedir /v1/Products: sale de las mismas filas.
+  const porIdStarPOS = new Map<string, { units: number; code: string }>();
+  for (const row of rows) {
+    const id = String(row?.product?.id || '').trim();
+    const units = typeof row?.units === 'number' ? row.units : null;
+    if (!id || units === null) continue;
+    const prev = porIdStarPOS.get(id);
+    if (prev) prev.units += units;
+    else porIdStarPOS.set(id, { units, code: String(row?.product?.code || '').trim() });
+  }
+
   const barcodesUsados = new Set<string>();
 
   for (const p of productos) {
@@ -1119,6 +1133,45 @@ export function planStockSync(
     // El lookup es permisivo a propósito: si StarPOS conoce el código, se usa
     // aunque no tenga la forma canónica de 8-14 dígitos (hay ~15 así).
     const barcode = porBarcode.has(porCampo) ? porCampo : (porBarcode.has(porId) ? porId : '');
+
+    // Ultimo recurso: el id del documento es el id del articulo en StarPOS.
+    // Solo para los que no tienen codigo valido; si lo tienen y StarPOS no lo
+    // conoce, el problema es otro y adivinar por id lo taparia.
+    const porIdDoc = !barcode && !BARCODE_RE.test(porCampo)
+      ? porIdStarPOS.get(String(p.id))
+      : undefined;
+
+    if (!barcode && porIdDoc) {
+      const name = String(p.name || '');
+      const codigoMostrado = porIdDoc.code || `id ${p.id}`;
+      if (porIdDoc.units < 0) {
+        const neg: StockNegative = { id: p.id, name, barcode: codigoMostrado, units: porIdDoc.units };
+        const img = recorte(p.image, 300);
+        if (img) neg.image = img;
+        plan.negativos.push(neg);
+        continue;
+      }
+      if (p.manualStockOverride === true) {
+        plan.saltadosPorOverride.push({ id: p.id, name, barcode: codigoMostrado, units: porIdDoc.units });
+        continue;
+      }
+      const stockDespues = Math.floor(porIdDoc.units);
+      const inStockDespues = stockDespues > LOW_STOCK_THRESHOLD;
+      const stockAntes = typeof p.stockQty === 'number' ? p.stockQty : null;
+      const inStockAntes = p.inStock === true;
+      if (stockAntes === stockDespues && inStockAntes === inStockDespues) {
+        plan.sinCambios++;
+        continue;
+      }
+      const entry: StockPlanEntry = {
+        id: p.id, name, barcode: codigoMostrado,
+        stockAntes, stockDespues, inStockAntes, inStockDespues,
+      };
+      plan.updates.push(entry);
+      if (inStockAntes && !inStockDespues) plan.ocultados.push(entry);
+      if (!inStockAntes && inStockDespues) plan.reactivados.push(entry);
+      continue;
+    }
 
     if (!barcode) {
       // No se pudo cruzar. Si además no tiene un código con forma usable, el
@@ -1206,6 +1259,9 @@ export function planStockSync(
  *  - units < 0 (stock mal cargado) → no se escribe nada, se reporta aparte.
  *  - producto sin registro en CurrentStock → no se toca.
  *  - solo se escriben los productos donde stockQty o inStock realmente cambian.
+ *  - si no tiene código válido, último recurso: el id del documento es el id del
+ *    artículo en StarPOS (product.id de las mismas filas de CurrentStock). Así
+ *    entran los artículos con code corto ("3", "8") que nunca van a tener EAN.
  */
 export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
   const result: SyncStockResult = {
@@ -1917,14 +1973,22 @@ async function loadMatchingConfig(): Promise<{ overrides: Record<string, string[
  *  - 'barcode'              → StarPOS conoce su código: match exacto y confiable.
  *  - 'barcode-no-encontrado'→ tiene código válido pero StarPOS no lo tiene.
  *                             NO se adivina por nombre: se reporta y no se toca.
- *  - 'fuzzy'                → no tiene código: recién ahí vale override/fuzzy.
+ *  - 'id-starpos'           → no tiene código, pero el id del documento ES el id
+ *                             del artículo en StarPOS (doc 3006 = artículo 3006
+ *                             "HIELO X 1KG"). Es el mismo registro, así que vale
+ *                             igual que un match por código. Son los artículos
+ *                             que en StarPOS tienen code corto ("3", "8") en vez
+ *                             de EAN, así que nunca van a tener barcode.
+ *  - 'fuzzy'                → no tiene código ni id conocido: recién ahí vale
+ *                             override/fuzzy por nombre.
  */
 export function decidirFuentePrecio(
   barcode: string | undefined,
-  starposConoceBarcode: (b: string) => boolean
-): 'barcode' | 'barcode-no-encontrado' | 'fuzzy' {
+  starposConoceBarcode: (b: string) => boolean,
+  starposConoceElId = false
+): 'barcode' | 'barcode-no-encontrado' | 'id-starpos' | 'fuzzy' {
   const bc = typeof barcode === 'string' ? barcode.trim() : '';
-  if (!bc || !BARCODE_RE.test(bc)) return 'fuzzy';
+  if (!bc || !BARCODE_RE.test(bc)) return starposConoceElId ? 'id-starpos' : 'fuzzy';
   return starposConoceBarcode(bc) ? 'barcode' : 'barcode-no-encontrado';
 }
 
@@ -1938,17 +2002,19 @@ export function decidirFuentePrecio(
  *
  * La protección queda solo donde el match se adivinó: fuzzy por nombre y
  * overrides manuales, que son los que pueden apuntar a otro producto.
+ * El match por id de StarPOS entra en la misma bolsa que el de código: no es
+ * una adivinanza, es el mismo registro del POS.
  *
  * Un producto con manualPriceOverride tampoco se flaggea: más abajo el sync lo
  * saltea sin escribir, así que flaggearlo solo ensuciaría la cola de revisión.
  */
 export function debeBloquearBaja(
-  fuente: 'barcode' | 'barcode-no-encontrado' | 'fuzzy',
+  fuente: 'barcode' | 'barcode-no-encontrado' | 'id-starpos' | 'fuzzy',
   precioApp: number,
   precioStarpos: number,
   manualPriceOverride?: boolean
 ): boolean {
-  if (fuente === 'barcode') return false;
+  if (fuente === 'barcode' || fuente === 'id-starpos') return false;
   if (manualPriceOverride === true) return false;
   if (!(precioApp > 0)) return false;
   if (!(precioStarpos < precioApp)) return false;
@@ -2076,6 +2142,11 @@ export async function pullPricesFromStarPOS(
     const starposItems: { name: string; normName: string; price: number; inStock: boolean }[] = [];
     // Mapa barcode→{precio,nombre,inStock} para matching exacto por código de barras
     const barcodeMap = new Map<string, { price: number; name: string; inStock: boolean }>();
+    // Mapa id de StarPOS→{precio,nombre,inStock}. Los ids de los documentos de la
+    // app SON los ids de StarPOS, así que los artículos con code corto ("3", "8")
+    // en vez de EAN igual se pueden cruzar. Solo se usa si el producto no tiene
+    // código de barras válido.
+    const idMap = new Map<string, { price: number; name: string; inStock: boolean }>();
 
     for (const sp of validProducts) {
       if (!sp || !sp.name) continue;
@@ -2099,6 +2170,9 @@ export async function pullPricesFromStarPOS(
         const inStock = sp.in_stock !== false; // siempre true: el campo no viene en la API
         starposItems.push({ name: sp.name, normName: normalizeName(sp.name), price, inStock });
 
+        const spId = sp.id === undefined || sp.id === null ? '' : String(sp.id).trim();
+        if (spId && !idMap.has(spId)) idMap.set(spId, { price, name: sp.name, inStock });
+
         // Indexar por barcode: campo "code" directo en la API, o products_codes[].code
         const barcode = sp.code && /^\d{8,14}$/.test(sp.code.trim()) ? sp.code.trim() : null;
         if (barcode) {
@@ -2117,6 +2191,7 @@ export async function pullPricesFromStarPOS(
 
     result.logs.push(`${starposItems.length} productos con precio válido en StarPOS.`);
     result.logs.push(`🔢 ${barcodeMap.size} productos con barcode indexado para matching exacto.`);
+    result.logs.push(`🆔 ${idMap.size} artículos indexados por id de StarPOS (para los que no tienen EAN).`);
     // DEBUG: mostrar primeros 10 nombres StarPOS normalizados
 
     // Mapa de keywords de marca: app name keyword → posibles keywords en StarPOS
@@ -2437,6 +2512,7 @@ export async function pullPricesFromStarPOS(
     let priceDropCount = 0;
     let stockChangedCount = 0;
     let barcodeMatchCount = 0;
+    let idMatchCount = 0;
     let habriaMatcheadoPorNombre = 0;
     let manualStockSkipped = 0;
     let manualPriceSkipped = 0;
@@ -2459,13 +2535,18 @@ export async function pullPricesFromStarPOS(
       //     código de barras pisa el precio con el de otro artículo.
       //   - Sin barcode → override manual, luego fuzzy.
       let match: { price: number; spName: string; inStock: boolean } | null = null;
-      const fuente = decidirFuentePrecio(fp.barcode, b => barcodeMap.has(b));
+      const fuente = decidirFuentePrecio(fp.barcode, b => barcodeMap.has(b), idMap.has(String(fp.id || '')));
 
       if (fuente === 'barcode') {
         // 1. Barcode match (100% confiable, sin ambigüedad)
         const bm = barcodeMap.get(fp.barcode!.trim())!;
         match = { price: bm.price, spName: bm.name, inStock: bm.inStock };
         barcodeMatchCount++;
+      } else if (fuente === 'id-starpos') {
+        // 1 bis. Sin código, pero el id del doc es el id del artículo en StarPOS.
+        const im = idMap.get(String(fp.id))!;
+        match = { price: im.price, spName: im.name, inStock: im.inStock };
+        idMatchCount++;
       } else if (fuente === 'barcode-no-encontrado') {
         // 2. Tiene barcode pero StarPOS no lo tiene: se reporta y no se toca.
         result.barcodeNoEncontrado!.push({ name: fp.name, barcode: fp.barcode!, price: fp.price });
@@ -2623,7 +2704,7 @@ export async function pullPricesFromStarPOS(
     result.updatedCount = updatedCount;
     result.skippedCount = skippedCount;
     result.success = true;
-    result.logs.push(`📊 Matching: ${barcodeMatchCount} por barcode, ${samePrice + updatedCount - barcodeMatchCount} por nombre fuzzy, ${noMatchCount} sin match.`);
+    result.logs.push(`📊 Matching: ${barcodeMatchCount} por barcode, ${idMatchCount} por id de StarPOS, ${samePrice + updatedCount - barcodeMatchCount - idMatchCount} por nombre fuzzy, ${noMatchCount} sin match.`);
     if (noMatchNames.length > 0) {
       result.logs.push(`   Sin match (primeros ${noMatchNames.length}): ${noMatchNames.join(', ')}`);
     }
@@ -2641,7 +2722,7 @@ export async function pullPricesFromStarPOS(
     if (manualPriceSkipped > 0) {
       result.logs.push(`🔒 ${manualPriceSkipped} productos con precio manual protegido (no sobreescritos por sync).`);
     }
-    result.logs.push(`🎉 Sincronización finalizada. Precios actualizados: ${updatedCount}, precio igual: ${samePrice}, stock cambió: ${stockChangedCount}, sin match: ${noMatchCount}, precio bajó (bloqueados): ${priceDropCount}, match por barcode: ${barcodeMatchCount}, stock manual protegido: ${manualStockSkipped}, precio manual protegido: ${manualPriceSkipped}.`);
+    result.logs.push(`🎉 Sincronización finalizada. Precios actualizados: ${updatedCount}, precio igual: ${samePrice}, stock cambió: ${stockChangedCount}, sin match: ${noMatchCount}, precio bajó (bloqueados): ${priceDropCount}, match por barcode: ${barcodeMatchCount}, match por id: ${idMatchCount}, stock manual protegido: ${manualStockSkipped}, precio manual protegido: ${manualPriceSkipped}.`);
     result.noMatchNames = noMatchNames;
 
     const sinEncontrar = result.barcodeNoEncontrado!.length;
@@ -2668,7 +2749,7 @@ export async function pullPricesFromStarPOS(
     // queda vacío y resolveríamos todo por error. Por eso exigimos que la corrida
     // haya matcheado algo antes de tocar un solo flag.
     const matchingConfiable = barcodeMap.size > 0 && firestoreProducts.length > 0
-      && (barcodeMatchCount + samePrice + updatedCount) > 0;
+      && (barcodeMatchCount + idMatchCount + samePrice + updatedCount) > 0;
 
     if (adminDb && !dryRun && matchingConfiable) {
       try {
