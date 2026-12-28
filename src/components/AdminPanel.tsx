@@ -2924,8 +2924,12 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
               <div className="flex flex-col gap-3">
                 
                 {/* Search and operational actions */}
+                {/* El buscador va SIEMPRE en su propia fila a ancho completo.
+                    Sin breakpoints sm:: la app se ve dentro de un marco de 430px
+                    aunque el viewport de la PC sea ancho, asi que un sm: lo
+                    devolvia a compartir fila con los botones y lo aplastaba. */}
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative basis-full min-w-0 sm:basis-0 sm:flex-1">
+                  <div className="relative basis-full min-w-0">
                     <span className="absolute inset-y-0 left-3.5 flex items-center text-slate-500">
                       <Search size={22} strokeWidth={2.5} />
                     </span>
@@ -2943,14 +2947,14 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
 
                   <button 
                     onClick={() => setQuickScanMode(true)}
-                    className="bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-xs px-3 py-2.5 rounded-xl flex items-center justify-center gap-1.5 shadow-md flex-1 min-w-0 sm:flex-none sm:shrink-0"
+                    className="bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-xs px-3 py-2.5 rounded-xl flex items-center justify-center gap-1.5 shadow-md flex-1 min-w-0"
                   >
                     📷 Scanner
                   </button>
                   <button 
                     onClick={() => csvInputRef.current?.click()}
                     disabled={isBulkUploading}
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs px-3 py-2.5 rounded-xl flex items-center justify-center gap-1.5 shadow-md flex-1 min-w-0 sm:flex-none sm:shrink-0 disabled:opacity-50"
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs px-3 py-2.5 rounded-xl flex items-center justify-center gap-1.5 shadow-md flex-1 min-w-0 disabled:opacity-50"
                   >
                     📊 {isBulkUploading ? 'Subiendo...' : 'CSV Precios'}
                   </button>
@@ -2966,7 +2970,7 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                       resetFormState();
                       setShowingAddForm(true);
                     }}
-                    className="bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs px-4 py-2.5 rounded-xl flex items-center justify-center gap-1.5 shadow-md flex-1 min-w-0 sm:flex-none sm:shrink-0"
+                    className="bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs px-4 py-2.5 rounded-xl flex items-center justify-center gap-1.5 shadow-md flex-1 min-w-0"
                   >
                     <Plus size={15} strokeWidth={3} />
                     Agregar Producto

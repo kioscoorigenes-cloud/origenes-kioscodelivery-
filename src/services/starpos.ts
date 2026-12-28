@@ -930,6 +930,13 @@ export interface StockPlan {
   sinCambios: number;
   /** Productos de Firestore sin registro en CurrentStock: no se tocan */
   sinRegistroEnStarPOS: number;
+  /**
+   * Visibles que NO estan en CurrentStock (ni por codigo ni por id de StarPOS).
+   * Se les escribe inStock:false y NADA MAS: no se inventa un stockQty que no
+   * existe. Si se venden sin control de stock, el admin los prende a mano con
+   * manualStockOverride y el sync deja de tocarlos.
+   */
+  ocultarSinRegistro: { id: string; name: string; barcode: string; cat?: string }[];
   /** Registros de CurrentStock sin producto en Firestore */
   sinProductoEnTienda: number;
 }
@@ -1088,6 +1095,7 @@ export function planStockSync(
     sinCambios: 0,
     sinRegistroEnStarPOS: 0,
     sinProductoEnTienda: 0,
+    ocultarSinRegistro: [],
   };
 
   // Índice barcode -> units. Si el mismo código viene repetido (varias
@@ -1197,6 +1205,20 @@ export function planStockSync(
         plan.sinBarcode.push(ficha);
       }
       plan.sinRegistroEnStarPOS++;
+      // Visible pero sin ningun registro en CurrentStock: no hay forma de saber
+      // si hay mercaderia, asi que deja de ofrecerse. Solo inStock, nada mas.
+      // manualStockOverride lo exime: es como el admin marca los que se venden
+      // sin control de stock.
+      if (p.inStock === true && p.manualStockOverride !== true) {
+        const fichaOcultar: { id: string; name: string; barcode: string; cat?: string } = {
+          id: p.id,
+          name: String(p.name || ''),
+          barcode: p.barcode ? String(p.barcode) : '',
+        };
+        const catOcultar = recorte(p.cat, 50);
+        if (catOcultar) fichaOcultar.cat = catOcultar;
+        plan.ocultarSinRegistro.push(fichaOcultar);
+      }
       continue;
     }
     barcodesUsados.add(barcode);
@@ -1301,12 +1323,23 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
       `${plan.reactivados.length} se reactivan · ${plan.sinCambios} sin cambios · ` +
       `${plan.saltadosPorOverride.length} con stock manual (no se tocan) · ` +
       `${plan.negativos.length} con stock negativo (no se tocan) · ` +
-      `${plan.sinRegistroEnStarPOS} sin registro en StarPOS (no se tocan).`
+      `${plan.sinRegistroEnStarPOS} sin registro en StarPOS · ` +
+      `${plan.ocultarSinRegistro.length} de esos estaban visibles y pasan a ocultos.`
     );
 
     if (plan.negativos.length > 0) {
       result.logs.push(`⚠️ ${plan.negativos.length} productos con stock negativo en StarPOS — revisar carga en el POS.`);
     }
+
+    // Los que no tienen registro en CurrentStock: solo inStock:false.
+    // Van en su propio lote con su propio assert porque el payload es distinto:
+    // no se les escribe stockQty, que seria inventar un numero.
+    const assertSoloInStock = (payload: Record<string, unknown>) => {
+      const extra = Object.keys(payload).filter(k => k !== 'inStock');
+      if (extra.length > 0) {
+        throw new Error(`ABORTADO: ocultar sin registro incluye campos no permitidos: ${extra.join(', ')}`);
+      }
+    };
 
     // Escribir SOLO stockQty e inStock, en lotes
     const BATCH_SIZE = 400;
@@ -1335,7 +1368,26 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
       result.logs.push(`   lote ${Math.floor(i / BATCH_SIZE) + 1}: acumulado ${updatedCount}`);
     }
 
-    result.syncedCount = updatedCount;
+    // Lote aparte: ocultar los que no estan en CurrentStock.
+    let ocultadosSinRegistro = 0;
+    for (let i = 0; i < plan.ocultarSinRegistro.length; i += BATCH_SIZE) {
+      const slice = plan.ocultarSinRegistro.slice(i, i + BATCH_SIZE);
+      const payload = { inStock: false };
+      assertSoloInStock(payload);
+      if (adminDb) {
+        const batch = adminDb.batch();
+        for (const o of slice) batch.update(adminDb.collection('products').doc(o.id), payload);
+        await batch.commit();
+      } else {
+        for (const o of slice) await updateDoc(doc(db, 'products', o.id), payload);
+      }
+      ocultadosSinRegistro += slice.length;
+    }
+    if (ocultadosSinRegistro > 0) {
+      result.logs.push(`🚫 ${ocultadosSinRegistro} productos visibles sin registro en CurrentStock pasaron a ocultos.`);
+    }
+
+    result.syncedCount = updatedCount + ocultadosSinRegistro;
 
     // Guardar las listas de revisión para el panel de admin. Se calculan acá,
     // una vez por sync, en vez de recalcularlas en cada carga del panel.
@@ -1993,6 +2045,27 @@ export function decidirFuentePrecio(
 }
 
 /**
+ * Decide que inStock tiene que escribir el sync de PRECIOS.
+ *
+ * La API de StarPOS no manda in_stock ni cantidades en /v1/Products (verificado
+ * con un volcado, dic 2026), asi que el unico dato real es el stockQty local.
+ * Cuando ese dato no existe, el sync de precios NO SABE si hay mercaderia y no
+ * tiene que opinar: devuelve null y no se escribe inStock.
+ *
+ * Antes devolvia true en ese caso (`match.inStock` es siempre true y la
+ * condicion `localQty === null || ...` daba true), asi que cada hora ponia a la
+ * venta 312 productos sin ningun dato de stock detras. El stock lo decide
+ * syncStockFromStarPOS, que si lee /v1/CurrentStock.
+ */
+export function resolverInStockDesdePrecios(
+  starposInStock: boolean,
+  stockQtyLocal: number | null
+): boolean | null {
+  if (stockQtyLocal === null) return null;
+  return starposInStock && stockQtyLocal > LOW_STOCK_THRESHOLD;
+}
+
+/**
  * Decide si hay que frenar una baja de precio en vez de aplicarla.
  *
  * La regla "en Argentina los precios solo suben" existe para atajar un match
@@ -2583,15 +2656,20 @@ export async function pullPricesFromStarPOS(
         const hasManualOverrideSamePrice = fp.manualStockOverride === true;
         const currentInStock = typeof fp.inStock === 'boolean' ? fp.inStock : false;
         const localQtySamePrice = typeof (fp as any).stockQty === 'number' ? (fp as any).stockQty : null;
-        const resolvedInStock = match.inStock && (localQtySamePrice === null || localQtySamePrice > LOW_STOCK_THRESHOLD);
+        const resolvedInStock = resolverInStockDesdePrecios(match.inStock, localQtySamePrice);
         if (hasManualOverrideSamePrice) {
           // Admin forzó el stock manualmente — no tocar aunque StarPOS diga distinto
           manualStockSkipped++;
           skippedCount++;
           continue;
         }
-        if (resolvedInStock !== currentInStock) {
-          const stockData: Record<string, any> = { inStock: resolvedInStock };
+        // resolvedInStock === null: sin dato de stock, no se toca inStock.
+        const cambiaInStock = resolvedInStock !== null && resolvedInStock !== currentInStock;
+        const faltaCat = !fp.cat;
+        const faltaNameLower = !fp.name_lower && !!fp.name;
+        if (cambiaInStock || faltaCat || faltaNameLower) {
+          const stockData: Record<string, any> = {};
+          if (cambiaInStock) stockData.inStock = resolvedInStock;
           if (!fp.cat) {
             const guessed = guessCategoryFromName(fp.name);
             if (guessed) stockData.cat = guessed;
@@ -2605,9 +2683,11 @@ export async function pullPricesFromStarPOS(
               : setDoc(doc(db, 'products', fp.id), stockData, { merge: true });
             updatePromises.push(stockUpdateFn.then(() => {}));
           }
-          stockChangedCount++;
-          if (stockChangedCount <= 10) {
-            result.logs.push(`   📦 "${fp.name}": stock ${currentInStock ? '✅→❌' : '❌→✅'}`);
+          if (cambiaInStock) {
+            stockChangedCount++;
+            if (stockChangedCount <= 10) {
+              result.logs.push(`   📦 "${fp.name}": stock ${currentInStock ? '✅→❌' : '❌→✅'}`);
+            }
           }
         }
         skippedCount++;
@@ -2653,7 +2733,7 @@ export async function pullPricesFromStarPOS(
       const hasManualOverride = fp.manualStockOverride === true;
       const hasManualPriceOverride = fp.manualPriceOverride === true;
       const localQty = typeof (fp as any).stockQty === 'number' ? (fp as any).stockQty : null;
-      const resolvedStock = match.inStock && (localQty === null || localQty > LOW_STOCK_THRESHOLD);
+      const resolvedStock = resolverInStockDesdePrecios(match.inStock, localQty);
 
       // Si el admin fijó el precio manualmente, no sobreescribir
       if (hasManualPriceOverride) {
@@ -2669,7 +2749,8 @@ export async function pullPricesFromStarPOS(
       if (hasManualOverride) {
         // Admin forzó el stock manualmente — NUNCA tocar inStock ni limpiar el override.
         // El admin decide cuándo reactivar un producto desde el panel.
-      } else {
+      } else if (resolvedStock !== null) {
+        // null = no hay stockQty cargado: el sync de precios no opina del stock.
         updateData.inStock = resolvedStock;
       }
       if (!fp.cat) {
