@@ -804,10 +804,29 @@ export interface StockPlanEntry {
   inStockDespues: boolean;
 }
 
+/**
+ * Un artículo de StarPOS que parece ser el mismo producto que uno con stock
+ * negativo, pero cargado bajo otro código. Es la causa habitual del negativo:
+ * se vende por un código y se repone por el otro.
+ */
+export interface DuplicadoStarPOS {
+  /** Nombre completo en StarPOS. */
+  name: string;
+  barcode: string;
+  /** Unidades que tiene este otro código, siempre positivas. */
+  units: number;
+}
+
 export interface StockNegative {
+  /** Doc id del producto en la app: hace falta para poder reemplazarle el código. */
+  id: string;
   name: string;
   barcode: string;
   units: number;
+  /** Para reconocer el producto sin depender del nombre. */
+  image?: string;
+  /** Artículos de StarPOS con nombre parecido y stock positivo. */
+  duplicados?: DuplicadoStarPOS[];
 }
 
 /**
@@ -1084,7 +1103,10 @@ export function planStockSync(
 
     // Stock negativo = mal cargado en el POS. No escribimos nada.
     if (units < 0) {
-      plan.negativos.push({ name, barcode, units });
+      const neg: StockNegative = { id: p.id, name, barcode, units };
+      const img = recorte(p.image, 300);
+      if (img) neg.image = img;
+      plan.negativos.push(neg);
       continue;
     }
 
@@ -1215,6 +1237,21 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
     if (adminDb) {
       const TOPE = 300;
       const recortada = plan.sinBarcode.slice(0, TOPE);
+      const negativosRecortados = plan.negativos.slice(0, TOPE);
+
+      // Para cada stock negativo, qué otro código de StarPOS parece ser el
+      // mismo producto y sí tiene mercadería. Sale de las filas que ya trajimos,
+      // así que no cuesta una llamada más.
+      let conDuplicados = 0;
+      for (const n of negativosRecortados) {
+        const d = buscarDuplicadosStock(n.name, rows, n.barcode);
+        if (d.length > 0) { n.duplicados = d; conDuplicados++; }
+      }
+      if (negativosRecortados.length > 0) {
+        result.logs.push(
+          `🔁 ${conDuplicados} de ${negativosRecortados.length} con stock negativo tienen un código duplicado candidato.`
+        );
+      }
 
       // Candidatos de StarPOS para cada producto sin código. Se calculan acá,
       // una vez por sync, porque el celular no puede bajarse 11.000 artículos
@@ -1238,7 +1275,7 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
           actualizadoEn: new Date().toISOString(),
           sinBarcode: recortada,
           sinBarcodeTotal: plan.sinBarcode.length,
-          stockNegativo: plan.negativos.slice(0, TOPE),
+          stockNegativo: negativosRecortados,
           stockNegativoTotal: plan.negativos.length,
         });
       } catch (e: any) {
@@ -1310,9 +1347,7 @@ export function elegirCandidatos(
 ): CandidatoStarPOS[] {
   // Palabras utilizables del nombre de la app: sin acentos, sin genéricas y de
   // al menos 3 letras, para que "x" o "de" no matcheen con medio catálogo.
-  const palabras = normalizeName(String(producto.name || ''))
-    .split(' ')
-    .filter(w => w.length >= 3 && !GENERIC_WORDS.has(w));
+  const palabras = palabrasUtiles(producto.name);
 
   const precioApp = typeof producto.price === 'number' ? producto.price : 0;
   const vistos = new Set<string>();
@@ -1337,6 +1372,71 @@ export function elegirCandidatos(
     (a, b) => puntaje(b) - puntaje(a) || a.name.localeCompare(b.name, 'es')
   );
   return candidatos.slice(0, tope);
+}
+
+/** Palabras del nombre que sirven para comparar: sin genéricas ni de 1-2 letras. */
+function palabrasUtiles(nombre: string): string[] {
+  return normalizeName(String(nombre || ''))
+    .split(' ')
+    .filter(w => w.length >= 3 && !GENERIC_WORDS.has(w));
+}
+
+/**
+ * Busca en el stock de StarPOS otros códigos que parecen ser el mismo producto
+ * que uno que quedó en negativo.
+ *
+ * Un stock negativo casi siempre significa que el artículo está cargado dos
+ * veces en el POS: se vende por un código y se repone por el otro, así que uno
+ * baja de cero mientras el otro acumula. Por eso se buscan los que tienen stock
+ * POSITIVO: el candidato útil es el que recibió la mercadería.
+ *
+ * El parecido se mide con las dos primeras palabras significativas del nombre,
+ * que tienen que aparecer las dos en el nombre del candidato. No se exige que
+ * estén en la misma posición, porque el POS intercala palabras en el medio:
+ * "ANDES IPA 473CM" tiene que encontrar a "ANDES ORIGEN IPA", donde "ipa" pasó
+ * de segunda a tercera.
+ *
+ * Un nombre con menos de dos palabras útiles no se compara: con una sola
+ * palabra ("CERVEZA") traería medio catálogo y no ayudaría a decidir nada.
+ *
+ * Función pura: trabaja sobre las filas que ya trajo el sync, sin pedir nada.
+ */
+export function buscarDuplicadosStock(
+  nombre: string,
+  rows: StarPOSStockRow[],
+  excluirBarcode: string,
+  tope = 5
+): DuplicadoStarPOS[] {
+  const clave = palabrasUtiles(nombre).slice(0, 2);
+  if (clave.length < 2) return [];
+
+  const excluir = String(excluirBarcode || '').trim();
+
+  // Un mismo código puede venir repetido por ubicación: se suman, igual que en
+  // planStockSync, para no mostrar "3 u." cuando en realidad hay 9 repartidas.
+  const porCodigo = new Map<string, { name: string; units: number }>();
+  for (const row of rows) {
+    const code = String(row?.product?.code || '').trim();
+    const units = typeof row?.units === 'number' ? row.units : null;
+    if (!code || units === null || code === excluir) continue;
+
+    const nombreSp = String(row?.product?.name || '');
+    if (!nombreSp) continue;
+    const normSp = normalizeName(nombreSp);
+    if (!clave.every(w => normSp.includes(w))) continue;
+
+    const prev = porCodigo.get(code);
+    if (prev) prev.units += units;
+    else porCodigo.set(code, { name: nombreSp, units });
+  }
+
+  return [...porCodigo.entries()]
+    .filter(([, v]) => v.units > 0)
+    .map(([barcode, v]) => ({ name: v.name, barcode, units: v.units }))
+    // Primero el que más stock tiene: es el que más probablemente recibió la
+    // mercadería que se vendió por el código equivocado.
+    .sort((a, b) => b.units - a.units || a.name.localeCompare(b.name, 'es'))
+    .slice(0, tope);
 }
 
 /** Overrides por defecto — se usan como fallback si Firestore no tiene datos */

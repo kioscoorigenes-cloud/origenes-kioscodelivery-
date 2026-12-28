@@ -47,7 +47,9 @@ describe('planStockSync', () => {
       [row('7790003', -4)]
     );
     expect(plan.updates).toHaveLength(0);
-    expect(plan.negativos).toEqual([{ name: 'Curitas', barcode: '7790003', units: -4 }]);
+    // Lleva el id del documento para que el panel pueda reemplazarle el código
+    // por el del duplicado que sí tiene stock.
+    expect(plan.negativos).toEqual([{ id: '1', name: 'Curitas', barcode: '7790003', units: -4 }]);
   });
 
   it('respeta manualStockOverride y no toca el producto', () => {

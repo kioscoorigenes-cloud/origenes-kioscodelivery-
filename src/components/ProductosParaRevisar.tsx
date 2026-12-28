@@ -33,7 +33,15 @@ interface SinBarcode {
   desc?: string;
   candidatos?: Candidato[];
 }
-interface StockNegativo { name: string; barcode: string; units: number }
+interface DuplicadoStock { name: string; barcode: string; units: number }
+interface StockNegativo {
+  id?: string;
+  name: string;
+  barcode: string;
+  units: number;
+  image?: string;
+  duplicados?: DuplicadoStock[];
+}
 
 interface Revision {
   actualizadoEn?: string;
@@ -64,6 +72,10 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
   const [verTodosSinBarcode, setVerTodosSinBarcode] = useState(false);
   const [verTodosNegativos, setVerTodosNegativos] = useState(false);
   const [escaneando, setEscaneando] = useState(false);
+  // Reemplazo de código en los de stock negativo: pide confirmación porque
+  // pisa el código que el producto ya tenía.
+  const [confirmando, setConfirmando] = useState<string | null>(null);
+  const [reemplazados, setReemplazados] = useState<Record<string, string>>({});
   // Productos con el precio bloqueado: son los que más urge codificar, porque el
   // código de barras es justamente lo que destraba su precio.
   const [prioritarios, setPrioritarios] = useState<Set<string>>(new Set());
@@ -102,6 +114,36 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
       onToast?.(`"${p.name}" quedó con el código ${code}. El próximo sync le trae precio y stock.`);
     } catch (e: any) {
       onToast?.(`No se pudo guardar el código: ${e.message}`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  /**
+   * Reemplaza el código del producto por el del duplicado que sí tiene stock.
+   * Escribe solo el campo barcode, con el mismo chequeo de código repetido que
+   * el resto de los caminos de carga.
+   */
+  const reemplazarBarcode = async (n: StockNegativo, code: string) => {
+    if (!n.id) {
+      onToast?.('Esta lista es de un sync viejo y no trae el id del producto. Corré el sync de nuevo.');
+      return;
+    }
+    setBusyId(n.id);
+    try {
+      const dup = await getDocs(query(collection(db, 'products'), where('barcode', '==', code)));
+      const otro = dup.docs.find(d => d.id !== n.id);
+      if (otro) {
+        const nombreOtro = (otro.data() as any)?.name || otro.id;
+        onToast?.(`Ese código ya es de "${nombreOtro}". No se guardó.`);
+        return;
+      }
+      await updateDoc(doc(db, 'products', n.id), { barcode: code });
+      setReemplazados(r => ({ ...r, [n.id as string]: code }));
+      setConfirmando(null);
+      onToast?.(`"${n.name}" pasó al código ${code}. El próximo sync le trae precio y stock.`);
+    } catch (e: any) {
+      onToast?.(`No se pudo cambiar el código: ${e.message}`);
     } finally {
       setBusyId(null);
     }
@@ -310,19 +352,108 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
         ) : (
           <>
             <ul className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-              {negativosVisibles.map(n => (
-                <li key={n.barcode} className="p-2.5 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-xs font-black text-slate-800 leading-tight truncate" title={n.name}>
-                      {n.name || '(sin nombre)'}
-                    </p>
-                    <span className="text-[10px] font-semibold text-slate-400 tabular-nums">{n.barcode}</span>
-                  </div>
-                  <span className="text-[11px] font-black text-red-600 shrink-0 tabular-nums">
-                    {n.units} u.
-                  </span>
-                </li>
-              ))}
+              {negativosVisibles.map(n => {
+                const dups = n.duplicados ?? [];
+                const yaReemplazado = n.id ? reemplazados[n.id] : undefined;
+                return (
+                  <li key={n.barcode} className="p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {n.image && (
+                          <img
+                            src={n.image}
+                            alt={n.name}
+                            className="h-12 w-12 object-contain rounded-lg bg-slate-50 border border-slate-200 shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-xs font-black text-slate-800 leading-tight break-words" title={n.name}>
+                            {n.name || '(sin nombre)'}
+                          </p>
+                          <span className="text-[10px] font-semibold text-slate-400 tabular-nums">{n.barcode}</span>
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-black text-red-600 shrink-0 tabular-nums">
+                        {n.units} u.
+                      </span>
+                    </div>
+
+                    {yaReemplazado && (
+                      <p className="text-[10.5px] font-black text-emerald-700">
+                        ✓ Ahora usa el código {yaReemplazado}
+                      </p>
+                    )}
+
+                    {!yaReemplazado && dups.length > 0 && (
+                      <div className="space-y-1.5 border-t border-slate-100 pt-2">
+                        <p className="text-[10px] font-black text-slate-700 uppercase tracking-wide">
+                          Posibles duplicados en StarPOS
+                        </p>
+                        <p className="text-[9.5px] text-slate-500 font-semibold leading-relaxed">
+                          Mismo producto cargado con otro código: se vende por uno y se repone por el otro.
+                        </p>
+                        <ul className="space-y-1.5">
+                          {dups.map(d => {
+                            const clave = `${n.id || n.barcode}:${d.barcode}`;
+                            const pidiendo = confirmando === clave;
+                            return (
+                              <li key={d.barcode} className="border border-slate-200 rounded-lg p-2 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="text-[11px] font-black text-slate-800 leading-tight break-words">
+                                      {d.name}
+                                    </p>
+                                    <p className="text-[9.5px] font-semibold text-slate-500 tabular-nums">
+                                      {d.barcode}
+                                    </p>
+                                  </div>
+                                  <span className="text-[11px] font-black text-emerald-700 shrink-0 tabular-nums">
+                                    {d.units} u.
+                                  </span>
+                                </div>
+                                {pidiendo ? (
+                                  <div className="space-y-1.5">
+                                    <p className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5 leading-relaxed">
+                                      "{n.name}" va a pasar de {n.barcode} a {d.barcode}. El próximo sync le trae
+                                      el precio y las {d.units} unidades de este código.
+                                    </p>
+                                    <div className="grid grid-cols-2 gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={busyId === n.id}
+                                        onClick={() => reemplazarBarcode(n, d.barcode)}
+                                        className="min-h-[40px] text-[10px] font-black rounded-lg bg-[#1E3A5F] text-white disabled:opacity-50"
+                                      >
+                                        Sí, cambiar el código
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmando(null)}
+                                        className="min-h-[40px] text-[10px] font-black rounded-lg border-2 border-slate-300 text-slate-700"
+                                      >
+                                        Cancelar
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={!n.id || busyId === n.id}
+                                    onClick={() => setConfirmando(clave)}
+                                    className="w-full min-h-[40px] text-[10px] font-black rounded-lg bg-[#1E3A5F] text-white disabled:opacity-40"
+                                  >
+                                    {n.id ? 'Usar este código' : 'Esperando el próximo sync'}
+                                  </button>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
             {!verTodosNegativos && negativos.length > TOPE_VISIBLE && (
               <button
