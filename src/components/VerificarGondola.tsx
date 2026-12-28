@@ -140,7 +140,9 @@ export const VerificarGondola: React.FC<{ onToast?: (msg: string) => void }> = (
 
       const partes: string[] = [];
       if (typeof d.cambios?.price === 'number') partes.push(`precio ${money(d.cambios.price)}`);
+      else if (d.precioManual) partes.push('precio fijado a mano');
       if (typeof d.cambios?.stockQty === 'number') partes.push(`${d.cambios.stockQty} u.`);
+      else if (d.stockManual) partes.push('stock forzado a mano');
       if (d.bajaFuerte) partes.push('⚠️ el precio bajó más de 30%');
 
       setHecho({
@@ -225,6 +227,7 @@ export const VerificarGondola: React.FC<{ onToast?: (msg: string) => void }> = (
           barcode={res.barcode}
           precioApp={porConfirmar.price}
           nombreApp={porConfirmar.name}
+          destinoId={porConfirmar.id}
           guardando={guardando}
           onConfirmar={() => asignar(porConfirmar, res.barcode)}
           onVolver={() => setPorConfirmar(null)}

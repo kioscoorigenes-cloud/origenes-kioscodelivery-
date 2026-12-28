@@ -1483,6 +1483,9 @@ export interface ProductoAppVerificacion {
   stockQty?: unknown;
   inStock?: unknown;
   image?: unknown;
+  /** Candados puestos a mano: el sync y la asignación de código no los pisan. */
+  manualPriceOverride?: unknown;
+  manualStockOverride?: unknown;
 }
 
 /** Un producto de la app listo para mostrar al lado del de StarPOS. */
@@ -1650,6 +1653,12 @@ export function verificarCodigoGondola(
  * `inStock` se calcula con el mismo umbral que planStockSync para que el sync
  * de la hora siguiente no revierta lo que acaba de quedar en pantalla.
  *
+ * Los candados manuales mandan: si alguien fijó el precio a mano
+ * (manualPriceOverride) o forzó la visibilidad (manualStockOverride), el
+ * código se guarda igual pero esos campos no se tocan. Es la misma regla que
+ * respeta el sync horario; si acá la rompiéramos, cargar un código pisaría en
+ * silencio una decisión que una persona tomó a propósito.
+ *
  * `bajaFuerte` avisa cuando el precio del POS es más de un 30% MENOR que el de
  * la app. No bloquea —el operador tiene el producto en la mano, que es mejor
  * evidencia que cualquier match por nombre— pero nunca se aplica en silencio.
@@ -1657,30 +1666,58 @@ export function verificarCodigoGondola(
  * Función pura: no toca red ni base.
  */
 export function planAsignacionGondola(
-  actual: { price?: unknown },
+  actual: { price?: unknown; manualPriceOverride?: unknown; manualStockOverride?: unknown },
   art: ArticuloCatalogo | null,
   stock: number | null,
   code: string
-): { cambios: Record<string, unknown>; bajaFuerte: boolean; precioAnterior: number | null } {
+): {
+  cambios: Record<string, unknown>;
+  bajaFuerte: boolean;
+  precioAnterior: number | null;
+  precioNuevo: number | null;
+  /** El precio no se tocó porque está fijado a mano. */
+  precioManual: boolean;
+  /** El stock y la visibilidad no se tocaron porque están forzados a mano. */
+  stockManual: boolean;
+} {
   const cambios: Record<string, unknown> = { barcode: code };
   const precioAnterior = typeof actual?.price === 'number' ? actual.price : null;
+  const precioManual = actual?.manualPriceOverride === true;
+  const stockManual = actual?.manualStockOverride === true;
 
   let bajaFuerte = false;
-  if (art && art.price > 0) {
+  let precioNuevo: number | null = null;
+  if (art && art.price > 0 && !precioManual) {
+    precioNuevo = art.price;
     cambios.price = art.price;
     if (precioAnterior !== null && precioAnterior > 0 && art.price < precioAnterior * 0.7) {
       bajaFuerte = true;
     }
   }
 
-  if (stock !== null) {
+  if (stock !== null && !stockManual) {
     // Un negativo en el POS no se copia como negativo: en la app un stock
     // negativo no significa nada y rompe el cartel de "quedan N".
     cambios.stockQty = Math.max(0, Math.floor(stock));
     cambios.inStock = stock > LOW_STOCK_THRESHOLD;
   }
 
-  return { cambios, bajaFuerte, precioAnterior };
+  return { cambios, bajaFuerte, precioAnterior, precioNuevo, precioManual, stockManual };
+}
+
+/**
+ * Campos que una asignación de código puede tocar. Cualquier otro es un bug:
+ * las fotos, los nombres y las descripciones de los productos se editaron a
+ * mano y no se reemplazan desde acá.
+ */
+export const CAMPOS_ASIGNACION = new Set(['barcode', 'price', 'stockQty', 'inStock']);
+
+/** Corta antes de escribir si el plan incluye un campo que no corresponde. */
+export function assertCamposAsignacion(cambios: Record<string, unknown>): void {
+  const extra = Object.keys(cambios).filter(k => !CAMPOS_ASIGNACION.has(k));
+  if (extra.length > 0) {
+    throw new Error(`ABORTADO: la asignación incluye campos no permitidos: ${extra.join(', ')}`);
+  }
 }
 
 /** Overrides por defecto — se usan como fallback si Firestore no tiene datos */

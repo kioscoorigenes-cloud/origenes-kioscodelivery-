@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
+  assertCamposAsignacion,
+  CAMPOS_ASIGNACION,
   stockPorCodigo,
   buscarProductosAppParecidos,
   verificarCodigoGondola,
@@ -205,5 +207,75 @@ describe('planAsignacionGondola', () => {
   it('una suba de precio nunca es baja fuerte', () => {
     const r = planAsignacionGondola({ price: 100 }, art('7790000000001', 'X', 9999), 5, '7790000000001');
     expect(r.bajaFuerte).toBe(false);
+  });
+});
+
+describe('planAsignacionGondola — candados manuales', () => {
+  const a = art('7790895002601', 'FANTA 2 1/4', 3200);
+
+  it('con manualPriceOverride guarda el código pero no toca el precio', () => {
+    const r = planAsignacionGondola(
+      { price: 3100, manualPriceOverride: true }, a, 6, '7790895002601');
+    expect(r.cambios).toEqual({ barcode: '7790895002601', stockQty: 6, inStock: true });
+    expect(r.precioManual).toBe(true);
+    expect(r.precioNuevo).toBeNull();
+  });
+
+  it('con manualStockOverride guarda el código pero no toca stock ni visibilidad', () => {
+    const r = planAsignacionGondola(
+      { price: 3100, manualStockOverride: true }, a, 6, '7790895002601');
+    expect(r.cambios).toEqual({ barcode: '7790895002601', price: 3200 });
+    expect(r.stockManual).toBe(true);
+  });
+
+  it('con los dos candados solo escribe el código', () => {
+    const r = planAsignacionGondola(
+      { price: 3100, manualPriceOverride: true, manualStockOverride: true }, a, 6, '7790895002601');
+    expect(r.cambios).toEqual({ barcode: '7790895002601' });
+  });
+
+  it('un candado en false no bloquea nada', () => {
+    const r = planAsignacionGondola(
+      { price: 3100, manualPriceOverride: false, manualStockOverride: false }, a, 6, '7790895002601');
+    expect(r.cambios).toEqual({ barcode: '7790895002601', price: 3200, stockQty: 6, inStock: true });
+  });
+
+  it('el candado de precio también silencia el aviso de baja fuerte', () => {
+    const r = planAsignacionGondola(
+      { price: 10000, manualPriceOverride: true }, art('7790000000001', 'X', 2000), 5, '7790000000001');
+    expect(r.bajaFuerte).toBe(false);
+    expect(r.cambios.price).toBeUndefined();
+  });
+
+  it('informa el precio anterior y el nuevo para poder mostrar el cambio', () => {
+    const r = planAsignacionGondola({ price: 3100 }, a, 6, '7790895002601');
+    expect(r.precioAnterior).toBe(3100);
+    expect(r.precioNuevo).toBe(3200);
+  });
+});
+
+describe('assertCamposAsignacion', () => {
+  it('deja pasar los cuatro campos permitidos', () => {
+    expect(() => assertCamposAsignacion(
+      { barcode: '1', price: 2, stockQty: 3, inStock: true })).not.toThrow();
+  });
+
+  it('corta si el plan incluyera una foto, un nombre o una descripción', () => {
+    expect(() => assertCamposAsignacion({ barcode: '1', image: 'x' })).toThrow(/image/);
+    expect(() => assertCamposAsignacion({ barcode: '1', name: 'x' })).toThrow(/name/);
+    expect(() => assertCamposAsignacion({ barcode: '1', desc: 'x' })).toThrow(/desc/);
+  });
+
+  it('el conjunto permitido es exactamente esos cuatro campos', () => {
+    expect([...CAMPOS_ASIGNACION].sort()).toEqual(['barcode', 'inStock', 'price', 'stockQty']);
+  });
+
+  it('todo lo que produce planAsignacionGondola pasa el guard', () => {
+    const casos = [
+      planAsignacionGondola({ price: 100 }, art('7790000000001', 'X', 200), 9, '7790000000001'),
+      planAsignacionGondola({ price: 100 }, null, null, '7790000000001'),
+      planAsignacionGondola({ price: 100, manualStockOverride: true }, art('7790000000001', 'X', 200), -3, '7790000000001'),
+    ];
+    for (const c of casos) expect(() => assertCamposAsignacion(c.cambios)).not.toThrow();
   });
 });

@@ -1,15 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { collection, doc, getDocs, query, updateDoc, where } from 'firebase/firestore';
-import { db } from '../firebase';
 import { BarcodeCapture } from './BarcodeCapture';
 import { ConfirmarCodigoStarPOS } from './ConfirmarCodigoStarPOS';
+import { authedFetch } from '../utils/authedFetch';
 
 /**
  * Modo continuo para cargar códigos de barras de a uno, pensado para el celular
  * o para la PC con la pistola USB: muestra un producto por vez, el campo queda
  * enfocado siempre y al guardar pasa solo al siguiente.
  *
- * Escribe UNICAMENTE el campo barcode (ver assertSoloBarcode).
+ * Guarda a través de /api/starpos/verificar-gondola/asignar, que escribe solo
+ * barcode, price, stockQty e inStock (ver assertCamposAsignacion en el
+ * servicio) y respeta los candados manuales. Nunca toca fotos ni nombres.
  */
 export interface CandidatoEscaneo {
   name: string;
@@ -132,14 +133,6 @@ export function alEntrarTexto(
   return { estado: { valor, tiempos }, autoGuardar: decidirAutoGuardado(valor, gaps, maxGap) };
 }
 
-/** Garantiza que nunca se escriba otra cosa que el código de barras. */
-function assertSoloBarcode(payload: Record<string, unknown>): void {
-  const extra = Object.keys(payload).filter(k => k !== 'barcode');
-  if (extra.length > 0) {
-    throw new Error(`ABORTADO: el payload incluye campos no permitidos: ${extra.join(', ')}`);
-  }
-}
-
 export const EscaneoRapido: React.FC<{
   items: ItemEscaneo[];
   prioritarios: Set<string>;
@@ -245,30 +238,37 @@ export const EscaneoRapido: React.FC<{
     setEstado('guardando');
     setMensaje(null);
     try {
-      // Un código repetido rompe el cruce con StarPOS: los dos productos
-      // pelearían por el mismo precio y el mismo stock.
-      const dup = await getDocs(query(collection(db, 'products'), where('barcode', '==', limpio)));
-      const otro = dup.docs.find(d => d.id !== actual.id);
-      if (otro) {
-        const nombreOtro = (otro.data() as any)?.name || otro.id;
+      // Pasa por el servidor: allá están el catálogo y CurrentStock para
+      // dejarle precio y stock en el momento, el chequeo de código repetido
+      // contra Firestore (dos productos con el mismo código se pelean el
+      // precio en cada sync) y el respeto por los candados manuales.
+      const r = await authedFetch('/api/starpos/verificar-gondola/asignar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: actual.id, barcode: limpio }),
+      });
+      const d = await r.json();
+      if (!d.success) {
         setEstado('error');
-        setMensaje(`Ese código ya es de "${nombreOtro}". No se guardó.`);
+        setMensaje(d.error || 'No se pudo guardar.');
         setCodigo('');
         setPorConfirmar(null);
         tipeoRef.current = TIPEO_VACIO;
         return;
       }
 
-      const payload: Record<string, unknown> = { barcode: limpio };
-      assertSoloBarcode(payload);
-      await updateDoc(doc(db, 'products', actual.id), payload);
+      const partes: string[] = [];
+      if (typeof d.cambios?.price === 'number') partes.push(fmt(d.cambios.price));
+      else if (d.precioManual) partes.push('precio a mano');
+      if (typeof d.cambios?.stockQty === 'number') partes.push(`${d.cambios.stockQty} u.`);
+      else if (d.stockManual) partes.push('stock a mano');
 
       onGuardado?.(actual.id, limpio);
       setPorConfirmar(null);
       setCargados(c => c + 1);
       setEstado('ok');
-      setMensaje(limpio);
-      timerRef.current = setTimeout(avanzar, 1000);
+      setMensaje(partes.length > 0 ? `${limpio} · ${partes.join(' · ')}` : limpio);
+      timerRef.current = setTimeout(avanzar, 1200);
     } catch (e: any) {
       setEstado('error');
       setMensaje(`No se pudo guardar: ${e.message}`);
@@ -389,6 +389,7 @@ export const EscaneoRapido: React.FC<{
           barcode={porConfirmar}
           precioApp={actual.price}
           nombreApp={actual.name}
+          destinoId={actual.id}
           guardando={estado === 'guardando'}
           onConfirmar={() => guardar(porConfirmar)}
           onVolver={volverAEscanear}

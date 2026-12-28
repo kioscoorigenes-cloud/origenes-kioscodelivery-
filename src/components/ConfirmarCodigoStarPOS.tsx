@@ -12,11 +12,21 @@ export interface InfoStarPOS {
   stock: number | null;
 }
 
+export interface DestinoVerificacion {
+  id: string;
+  price: number | null;
+  /** El precio está fijado a mano: guardar el código no lo va a cambiar. */
+  precioManual: boolean;
+  /** El stock está forzado a mano: guardar el código no lo va a cambiar. */
+  stockManual: boolean;
+}
+
 export interface RespuestaVerificacion {
   success: boolean;
   error?: string;
   starpos: InfoStarPOS | null;
   enLaApp: { id: string; name: string; barcode: string } | null;
+  destino?: DestinoVerificacion | null;
 }
 
 /**
@@ -36,26 +46,36 @@ export const ConfirmarCodigoStarPOS: React.FC<{
   precioApp?: number | null;
   /** Nombre del producto de la app que va a recibir el código. */
   nombreApp?: string;
+  /**
+   * Id del producto que va a recibir el código. Con esto el servidor informa
+   * si tiene el precio o el stock fijados a mano, y se puede avisar que
+   * guardar el código no los va a tocar.
+   */
+  destinoId?: string;
   onConfirmar: () => void;
   onVolver: () => void;
   guardando?: boolean;
-}> = ({ barcode, precioApp, nombreApp, onConfirmar, onVolver, guardando }) => {
+}> = ({ barcode, precioApp, nombreApp, destinoId, onConfirmar, onVolver, guardando }) => {
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<InfoStarPOS | null>(null);
   const [yaLoTiene, setYaLoTiene] = useState<{ id: string; name: string } | null>(null);
+  const [destino, setDestino] = useState<DestinoVerificacion | null>(null);
   const botonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     let vivo = true;
     setCargando(true);
     setError(null);
-    authedFetch(`/api/starpos/verificar-gondola?barcode=${encodeURIComponent(barcode)}`)
+    const url = `/api/starpos/verificar-gondola?barcode=${encodeURIComponent(barcode)}` +
+      (destinoId ? `&destino=${encodeURIComponent(destinoId)}` : '');
+    authedFetch(url)
       .then(r => r.json())
       .then((d: RespuestaVerificacion) => {
         if (!vivo) return;
         if (!d.success) { setError(d.error || 'No se pudo consultar StarPOS.'); return; }
         setInfo(d.starpos);
+        setDestino(d.destino ?? null);
         setYaLoTiene(d.enLaApp ? { id: d.enLaApp.id, name: d.enLaApp.name } : null);
       })
       .catch((e: unknown) => {
@@ -65,7 +85,7 @@ export const ConfirmarCodigoStarPOS: React.FC<{
       })
       .finally(() => { if (vivo) setCargando(false); });
     return () => { vivo = false; };
-  }, [barcode]);
+  }, [barcode, destinoId]);
 
   // Enter guarda, Escape vuelve a escanear: la pistola no mueve el mouse.
   useEffect(() => {
@@ -122,6 +142,37 @@ export const ConfirmarCodigoStarPOS: React.FC<{
           <p className="text-[11px] font-semibold text-amber-800 mt-0.5">
             El sync no le va a traer precio ni stock.
           </p>
+        </div>
+      )}
+
+      {!cargando && !error && info && (
+        <div className="rounded-xl bg-white border-2 border-slate-200 p-2.5">
+          <p className="text-[10px] font-black uppercase tracking-wide text-slate-500">Precio en la app</p>
+          {precioApp != null && precioApp > 0 ? (
+            info.price != null && !destino?.precioManual ? (
+              <p className="text-sm font-black text-slate-900">
+                {money(precioApp)}
+                <span className="mx-1.5 text-slate-400">→</span>
+                <span className={info.price >= precioApp ? 'text-emerald-700' : 'text-amber-700'}>
+                  {money(info.price)}
+                </span>
+              </p>
+            ) : (
+              <p className="text-sm font-black text-slate-900">
+                {money(precioApp)}
+                <span className="ml-1.5 text-[11px] font-bold text-slate-500">
+                  {destino?.precioManual ? '· fijado a mano, no se cambia' : '· StarPOS no trae precio'}
+                </span>
+              </p>
+            )
+          ) : (
+            <p className="text-sm font-bold text-slate-500">sin precio cargado</p>
+          )}
+          {destino?.stockManual && (
+            <p className="text-[11px] font-bold text-slate-500 mt-0.5">
+              El stock está forzado a mano: tampoco se va a cambiar.
+            </p>
+          )}
         </div>
       )}
 

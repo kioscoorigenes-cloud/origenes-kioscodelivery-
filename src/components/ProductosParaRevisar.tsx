@@ -5,6 +5,7 @@ import { BarcodeCapture } from './BarcodeCapture';
 import { CampoCodigoBarras } from './CampoCodigoBarras';
 import { EscaneoRapido } from './EscaneoRapido';
 import { ConfirmarCodigoStarPOS } from './ConfirmarCodigoStarPOS';
+import { authedFetch } from '../utils/authedFetch';
 
 /**
  * Dos listas que deja armadas el sync de StarPOS en settings/starpos_revision:
@@ -102,23 +103,45 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
     );
   }, []);
 
+  /**
+   * Guarda el código y, en el mismo paso, le trae precio, stock y visibilidad
+   * desde StarPOS. Antes esto escribía solo el barcode y había que esperar al
+   * sync de la hora siguiente para ver el producto con sus datos.
+   *
+   * Pasa por el servidor en vez de escribir desde el navegador porque allá
+   * están el catálogo y CurrentStock, el chequeo de código repetido contra
+   * Firestore y el respeto por manualPriceOverride / manualStockOverride.
+   */
   const guardarBarcode = async (p: SinBarcode, code: string) => {
     setBusyId(p.id);
     try {
-      // Mismo control que el escaneo rápido: dos productos con el mismo código
-      // se pelean el precio y el stock en cada sync.
-      const dup = await getDocs(query(collection(db, 'products'), where('barcode', '==', code)));
-      const otro = dup.docs.find(d => d.id !== p.id);
-      if (otro) {
-        const nombreOtro = (otro.data() as any)?.name || otro.id;
-        onToast?.(`Ese código ya es de "${nombreOtro}". No se guardó.`);
+      const r = await authedFetch('/api/starpos/verificar-gondola/asignar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: p.id, barcode: code }),
+      });
+      const d = await r.json();
+      if (!d.success) {
+        onToast?.(d.error || 'No se pudo guardar el código.');
         return;
       }
-      await updateDoc(doc(db, 'products', p.id), { barcode: code });
+
       setGuardados(g => ({ ...g, [p.id]: code }));
       setAbierto(null);
       setPorConfirmar(null);
-      onToast?.(`"${p.name}" quedó con el código ${code}. El próximo sync le trae precio y stock.`);
+
+      const partes: string[] = [];
+      if (typeof d.cambios?.price === 'number') partes.push(`precio ${fmt(d.cambios.price)}`);
+      else if (d.precioManual) partes.push('precio fijado a mano');
+      if (typeof d.cambios?.stockQty === 'number') partes.push(`${d.cambios.stockQty} u.`);
+      else if (d.stockManual) partes.push('stock forzado a mano');
+      if (d.bajaFuerte) partes.push('⚠️ el precio bajó más de 30%');
+
+      onToast?.(
+        partes.length > 0
+          ? `"${p.name}" quedó con el código ${code} — ${partes.join(' · ')}`
+          : `"${p.name}" quedó con el código ${code}. StarPOS no trae precio ni stock para ese código.`
+      );
     } catch (e: any) {
       onToast?.(`No se pudo guardar el código: ${e.message}`);
     } finally {
@@ -285,6 +308,7 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
                       barcode={porConfirmar.code}
                       precioApp={p.price}
                       nombreApp={p.name}
+                      destinoId={p.id}
                       guardando={busyId === p.id}
                       onConfirmar={() => guardarBarcode(p, porConfirmar.code)}
                       onVolver={() => setPorConfirmar(null)}

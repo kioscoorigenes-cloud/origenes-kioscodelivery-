@@ -13,7 +13,8 @@ import {
   fetchCurrentStock,
   stockPorCodigo,
   verificarCodigoGondola,
-  planAsignacionGondola
+  planAsignacionGondola,
+  assertCamposAsignacion
 } from "../services/starpos";
 import type { ArticuloCatalogo, StarPOSStockRow, ProductoAppVerificacion } from "../services/starpos";
 import { requireAdmin, getAdminFirestore } from "../services/serverAuth";
@@ -782,6 +783,8 @@ export function starposRoutes({ firestoreDb }: { firestoreDb: Firestore }): Rout
         stockQty: data.stockQty,
         inStock: data.inStock,
         image: data.image,
+        manualPriceOverride: data.manualPriceOverride,
+        manualStockOverride: data.manualStockOverride,
       });
     });
     return out;
@@ -844,7 +847,24 @@ export function starposRoutes({ firestoreDb }: { firestoreDb: Firestore }): Rout
     try {
       const d = await datosGondola();
       const r = verificarCodigoGondola(barcode, d.catalogo, d.rows, d.productos);
-      return res.json({ success: true, cargadoEn: new Date(d.cargadoEn).toISOString(), ...r });
+
+      // Con ?destino=<id> se informa además si ese producto tiene el precio o
+      // el stock fijados a mano, para poder avisarlo antes de confirmar.
+      const destinoId = String(req.query.destino || "").trim();
+      let destino: { id: string; price: number | null; precioManual: boolean; stockManual: boolean } | null = null;
+      if (destinoId) {
+        const dp = d.productos.find(x => x.id === destinoId);
+        if (dp) {
+          destino = {
+            id: dp.id,
+            price: typeof dp.price === "number" ? dp.price : null,
+            precioManual: dp.manualPriceOverride === true,
+            stockManual: dp.manualStockOverride === true,
+          };
+        }
+      }
+
+      return res.json({ success: true, cargadoEn: new Date(d.cargadoEn).toISOString(), destino, ...r });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       return res.status(502).json({ success: false, error: msg });
@@ -886,8 +906,11 @@ export function starposRoutes({ firestoreDb }: { firestoreDb: Firestore }): Rout
       const stocks = stockPorCodigo(d.rows);
       const stock = stocks.has(barcode) ? (stocks.get(barcode) as number) : null;
 
-      const { cambios, bajaFuerte, precioAnterior } = planAsignacionGondola(actual, art, stock, barcode);
+      const plan = planAsignacionGondola(actual, art, stock, barcode);
+      const { cambios, bajaFuerte, precioAnterior, precioNuevo, precioManual, stockManual } = plan;
 
+      // Red de seguridad: nunca escribir fotos, nombres ni descripciones.
+      assertCamposAsignacion(cambios);
       await ref.update(cambios);
       actualizarCache(id, cambios);
 
@@ -899,6 +922,9 @@ export function starposRoutes({ firestoreDb }: { firestoreDb: Firestore }): Rout
         cambios,
         bajaFuerte,
         precioAnterior,
+        precioNuevo,
+        precioManual,
+        stockManual,
         // El POS puede decir 0 o negativo: ahí no hay mercadería real y
         // conviene apagarlo a mano para que no se venda lo que no hay.
         sugerirApagar: stock === null || stock <= 0,
