@@ -24,6 +24,7 @@ import { Modal } from './Modal';
 import { PriceFlaggedReview } from './PriceFlaggedReview';
 import { ProductosParaRevisar } from './ProductosParaRevisar';
 import { VerificarGondola } from './VerificarGondola';
+import { ConfigStarPOS } from './ConfigStarPOS';
 import origenesLogo from '../assets/images/origenes_emblem_128.png';
 
 interface TemplateProduct {
@@ -3905,6 +3906,7 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
         {currentTab === 'starpos' && (
           <div className="space-y-4 animate-fade-in text-left">
             <PriceFlaggedReview onToast={showToast} />
+            <ConfigStarPOS onToast={showToast} />
             <VerificarGondola onToast={showToast} />
 
             <ProductosParaRevisar onToast={showToast} />

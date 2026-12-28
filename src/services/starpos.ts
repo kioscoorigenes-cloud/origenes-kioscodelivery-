@@ -937,6 +937,13 @@ export interface StockPlan {
    * manualStockOverride y el sync deja de tocarlos.
    */
   ocultarSinRegistro: { id: string; name: string; barcode: string; cat?: string }[];
+  /**
+   * Visibles con stock negativo, SOLO cuando el interruptor ocultarNegativos
+   * de settings/starpos_config esta en true. Por defecto esta en false: un
+   * negativo es un error de carga del POS, no necesariamente falta de
+   * mercaderia, asi que ocultarlos es una decision del admin.
+   */
+  ocultarNegativos: { id: string; name: string; barcode: string; units: number }[];
   /** Registros de CurrentStock sin producto en Firestore */
   sinProductoEnTienda: number;
 }
@@ -1083,8 +1090,10 @@ function recorte(v: unknown, max: number): string | undefined {
  */
 export function planStockSync(
   productos: ProductoParaStock[],
-  rows: StarPOSStockRow[]
+  rows: StarPOSStockRow[],
+  opts: { ocultarNegativos?: boolean } = {}
 ): StockPlan {
+  const ocultarNegativos = opts.ocultarNegativos === true;
   const plan: StockPlan = {
     updates: [],
     ocultados: [],
@@ -1096,6 +1105,7 @@ export function planStockSync(
     sinRegistroEnStarPOS: 0,
     sinProductoEnTienda: 0,
     ocultarSinRegistro: [],
+    ocultarNegativos: [],
   };
 
   // Índice barcode -> units. Si el mismo código viene repetido (varias
@@ -1157,6 +1167,9 @@ export function planStockSync(
         const img = recorte(p.image, 300);
         if (img) neg.image = img;
         plan.negativos.push(neg);
+        if (ocultarNegativos && p.inStock === true && p.manualStockOverride !== true) {
+          plan.ocultarNegativos.push({ id: p.id, name, barcode: codigoMostrado, units: porIdDoc.units });
+        }
         continue;
       }
       if (p.manualStockOverride === true) {
@@ -1226,12 +1239,15 @@ export function planStockSync(
     const { units } = porBarcode.get(barcode)!;
     const name = String(p.name || '');
 
-    // Stock negativo = mal cargado en el POS. No escribimos nada.
+    // Stock negativo = mal cargado en el POS. No escribimos stockQty nunca.
     if (units < 0) {
       const neg: StockNegative = { id: p.id, name, barcode, units };
       const img = recorte(p.image, 300);
       if (img) neg.image = img;
       plan.negativos.push(neg);
+      if (ocultarNegativos && p.inStock === true && p.manualStockOverride !== true) {
+        plan.ocultarNegativos.push({ id: p.id, name, barcode, units });
+      }
       continue;
     }
 
@@ -1315,7 +1331,21 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
     }
     result.logs.push(`Leídos ${productos.length} productos de Firestore.`);
 
-    const plan = planStockSync(productos, rows);
+    // Interruptor del admin: settings/starpos_config.ocultarNegativos.
+    // Por defecto false, asi que si el documento no existe no cambia nada.
+    let ocultarNegativos = false;
+    if (adminDb) {
+      try {
+        const cfg = await adminDb.collection('settings').doc('starpos_config').get();
+        ocultarNegativos = (cfg.data() as Record<string, unknown> | undefined)?.ocultarNegativos === true;
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        result.logs.push(`⚠️ No se pudo leer starpos_config, se asume ocultarNegativos=false: ${msg}`);
+      }
+    }
+    result.logs.push(`Ocultar negativos: ${ocultarNegativos ? 'SÍ' : 'no'}.`);
+
+    const plan = planStockSync(productos, rows, { ocultarNegativos });
     result.plan = plan;
 
     result.logs.push(
@@ -1324,7 +1354,8 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
       `${plan.saltadosPorOverride.length} con stock manual (no se tocan) · ` +
       `${plan.negativos.length} con stock negativo (no se tocan) · ` +
       `${plan.sinRegistroEnStarPOS} sin registro en StarPOS · ` +
-      `${plan.ocultarSinRegistro.length} de esos estaban visibles y pasan a ocultos.`
+      `${plan.ocultarSinRegistro.length} de esos estaban visibles y pasan a ocultos` +
+      `${plan.ocultarNegativos.length > 0 ? ` · ${plan.ocultarNegativos.length} negativos tambien se ocultan` : ''}.`
     );
 
     if (plan.negativos.length > 0) {
@@ -1368,10 +1399,15 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
       result.logs.push(`   lote ${Math.floor(i / BATCH_SIZE) + 1}: acumulado ${updatedCount}`);
     }
 
-    // Lote aparte: ocultar los que no estan en CurrentStock.
+    // Lote aparte: ocultar los que no estan en CurrentStock y, si el admin lo
+    // pidio, los negativos. A los dos se les escribe SOLO inStock:false.
+    const aOcultarSolo: { id: string }[] = [
+      ...plan.ocultarSinRegistro.map(o => ({ id: o.id })),
+      ...plan.ocultarNegativos.map(o => ({ id: o.id })),
+    ];
     let ocultadosSinRegistro = 0;
-    for (let i = 0; i < plan.ocultarSinRegistro.length; i += BATCH_SIZE) {
-      const slice = plan.ocultarSinRegistro.slice(i, i + BATCH_SIZE);
+    for (let i = 0; i < aOcultarSolo.length; i += BATCH_SIZE) {
+      const slice = aOcultarSolo.slice(i, i + BATCH_SIZE);
       const payload = { inStock: false };
       assertSoloInStock(payload);
       if (adminDb) {
@@ -1384,7 +1420,11 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
       ocultadosSinRegistro += slice.length;
     }
     if (ocultadosSinRegistro > 0) {
-      result.logs.push(`🚫 ${ocultadosSinRegistro} productos visibles sin registro en CurrentStock pasaron a ocultos.`);
+      result.logs.push(
+        `🚫 ${ocultadosSinRegistro} productos pasaron a ocultos: ` +
+        `${plan.ocultarSinRegistro.length} sin registro en CurrentStock` +
+        `${plan.ocultarNegativos.length > 0 ? ` y ${plan.ocultarNegativos.length} con stock negativo` : ''}.`
+      );
     }
 
     result.syncedCount = updatedCount + ocultadosSinRegistro;
