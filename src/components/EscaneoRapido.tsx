@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { collection, doc, getDocs, query, updateDoc, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { BarcodeCapture } from './BarcodeCapture';
+import { ConfirmarCodigoStarPOS } from './ConfirmarCodigoStarPOS';
 
 /**
  * Modo continuo para cargar códigos de barras de a uno, pensado para el celular
@@ -16,6 +17,8 @@ export interface CandidatoEscaneo {
   barcode: string;
   mismoPrecio?: boolean;
   mismoNombre?: boolean;
+  /** Unidades en CurrentStock. undefined = el código no figura en el stock. */
+  stock?: number;
 }
 
 export interface ItemEscaneo {
@@ -158,6 +161,9 @@ export const EscaneoRapido: React.FC<{
   // un lector Bluetooth/OTG, que escribe como si fuera un teclado físico.
   const [modoLector, setModoLector] = useState(false);
   const [sinFoto, setSinFoto] = useState(false);
+  // Código leído que todavía no se escribió: primero se muestra qué es ese
+  // código en StarPOS y el operador confirma. Con la pistola, Enter confirma.
+  const [porConfirmar, setPorConfirmar] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -193,8 +199,36 @@ export const EscaneoRapido: React.FC<{
     setEstado('esperando');
     setCamara(false);
     setSinFoto(false);
+    setPorConfirmar(null);
     setIdx(i => i + 1);
     // Tras saltar o avanzar, el foco vuelve al campo sin tocar nada.
+    setTimeout(enfocar, 0);
+  };
+
+  /**
+   * Paso previo a escribir: se le pregunta a StarPOS qué es ese código y el
+   * operador confirma contra el producto que tiene en la mano. Sin esto un
+   * código mal leído queda pegado y después arrastra precio y stock ajenos.
+   */
+  const pedirConfirmacion = (code: string) => {
+    if (!actual || estado === 'guardando' || estado === 'ok') return;
+    limpiarAuto();
+    const limpio = code.trim();
+    if (!BARCODE_RE.test(limpio)) {
+      setEstado('error');
+      setMensaje('El código tiene que ser de 8 a 14 dígitos.');
+      return;
+    }
+    setEstado('esperando');
+    setMensaje(null);
+    setCamara(false);
+    setPorConfirmar(limpio);
+  };
+
+  const volverAEscanear = () => {
+    setPorConfirmar(null);
+    setCodigo('');
+    tipeoRef.current = TIPEO_VACIO;
     setTimeout(enfocar, 0);
   };
 
@@ -220,6 +254,7 @@ export const EscaneoRapido: React.FC<{
         setEstado('error');
         setMensaje(`Ese código ya es de "${nombreOtro}". No se guardó.`);
         setCodigo('');
+        setPorConfirmar(null);
         tipeoRef.current = TIPEO_VACIO;
         return;
       }
@@ -229,6 +264,7 @@ export const EscaneoRapido: React.FC<{
       await updateDoc(doc(db, 'products', actual.id), payload);
 
       onGuardado?.(actual.id, limpio);
+      setPorConfirmar(null);
       setCargados(c => c + 1);
       setEstado('ok');
       setMensaje(limpio);
@@ -250,7 +286,7 @@ export const EscaneoRapido: React.FC<{
     if (autoGuardar) {
       // Cada tecla nueva reinicia la espera: así un EAN-13 no se guarda cuando
       // pasa por el octavo dígito.
-      autoRef.current = setTimeout(() => { guardar(valor); }, ESPERA_AUTOGUARDADO_MS);
+      autoRef.current = setTimeout(() => { pedirConfirmacion(valor); }, ESPERA_AUTOGUARDADO_MS);
     }
   };
 
@@ -333,7 +369,7 @@ export const EscaneoRapido: React.FC<{
       </div>
 
       {/* Lo que leyó la pistola, grande y antes de guardar: si leyó mal se ve. */}
-      {estado !== 'ok' && codigo.length > 0 && (
+      {estado !== 'ok' && !porConfirmar && codigo.length > 0 && (
         <div className="text-center bg-slate-900 rounded-xl py-3 px-2">
           <p className="text-3xl font-black text-white tracking-[0.15em] tabular-nums break-all leading-tight">
             {codigo}
@@ -345,6 +381,18 @@ export const EscaneoRapido: React.FC<{
             {puedeGuardar(codigo) ? ' · listo' : ' · faltan 8 a 14'}
           </p>
         </div>
+      )}
+
+      {/* Confirmación: qué es ese código en StarPOS antes de escribirlo. */}
+      {porConfirmar && estado !== 'ok' && (
+        <ConfirmarCodigoStarPOS
+          barcode={porConfirmar}
+          precioApp={actual.price}
+          nombreApp={actual.name}
+          guardando={estado === 'guardando'}
+          onConfirmar={() => guardar(porConfirmar)}
+          onVolver={volverAEscanear}
+        />
       )}
 
       {/* Estado */}
@@ -360,7 +408,7 @@ export const EscaneoRapido: React.FC<{
       )}
 
       {/* Captura */}
-      {estado !== 'ok' && (
+      {estado !== 'ok' && !porConfirmar && (
         <>
           <input
             ref={inputRef}
@@ -372,7 +420,7 @@ export const EscaneoRapido: React.FC<{
             value={codigo}
             onChange={e => alTipear(e.target.value)}
             onBlur={() => { if (!camara) setTimeout(enfocar, 0); }}
-            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); limpiarAuto(); guardar(codigo); } }}
+            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); limpiarAuto(); pedirConfirmacion(codigo); } }}
             className="w-full min-h-[56px] px-3 text-lg font-black text-center tabular-nums bg-white border-2 border-slate-300 rounded-xl focus:outline-none focus:ring-4 focus:ring-blue-200 focus:border-blue-500 disabled:opacity-50"
           />
 
@@ -380,7 +428,7 @@ export const EscaneoRapido: React.FC<{
             <button
               type="button"
               disabled={estado === 'guardando'}
-              onClick={() => guardar(codigo)}
+              onClick={() => pedirConfirmacion(codigo)}
               className="min-h-[56px] text-base font-black rounded-xl bg-[#1E3A5F] text-white disabled:opacity-50"
             >
               {estado === 'guardando' ? 'Guardando…' : 'Guardar'}
@@ -411,7 +459,7 @@ export const EscaneoRapido: React.FC<{
           {camara && (
             <BarcodeCapture
               label={`Código de barras de ${actual.name}`}
-              onDetected={code => { setCamara(false); setTimeout(enfocar, 0); guardar(code); }}
+              onDetected={code => { setCamara(false); setTimeout(enfocar, 0); pedirConfirmacion(code); }}
               onCancel={() => { setCamara(false); setTimeout(enfocar, 0); }}
             />
           )}
@@ -434,7 +482,7 @@ export const EscaneoRapido: React.FC<{
                     <div className="min-w-0">
                       <p className="text-xs font-black text-slate-800 leading-tight break-words">{c.name}</p>
                       <p className="text-[10px] font-semibold text-slate-500 tabular-nums">
-                        {fmt(c.price)} · {c.barcode}
+                        {fmt(c.price)} · {typeof c.stock === 'number' ? `${c.stock} u.` : 'sin stock'} · {c.barcode}
                       </p>
                       <div className="flex gap-1 mt-1 flex-wrap">
                         {c.mismoPrecio && (
@@ -452,7 +500,7 @@ export const EscaneoRapido: React.FC<{
                     <button
                       type="button"
                       disabled={estado === 'guardando'}
-                      onClick={() => guardar(c.barcode)}
+                      onClick={() => pedirConfirmacion(c.barcode)}
                       className="min-h-[44px] px-3 text-[11px] font-black rounded-lg bg-[#1E3A5F] text-white shrink-0 disabled:opacity-50"
                     >
                       Usar este código

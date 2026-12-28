@@ -23,6 +23,7 @@ import { authedFetch } from '../utils/authedFetch';
 import { Modal } from './Modal';
 import { PriceFlaggedReview } from './PriceFlaggedReview';
 import { ProductosParaRevisar } from './ProductosParaRevisar';
+import { VerificarGondola } from './VerificarGondola';
 import origenesLogo from '../assets/images/origenes_emblem_128.png';
 
 interface TemplateProduct {
@@ -2933,7 +2934,7 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                       placeholder="Buscar en todo el catálogo por nombre..."
                       value={productSearch}
                       onChange={(e) => setProductSearch(e.target.value)}
-                      className="w-full bg-white border-2 border-slate-200 rounded-2xl py-3.5 pl-12 pr-4 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-slate-400 focus:border-slate-400"
+                      className="w-full min-h-[48px] bg-white border-2 border-slate-200 rounded-2xl py-3.5 pl-12 pr-4 text-base font-semibold focus:outline-none focus:ring-2 focus:ring-slate-400 focus:border-slate-400"
                     />
                     {isSearchingProducts && (
                       <span className="absolute inset-y-0 right-4 flex items-center text-xs font-bold text-blue-600">Buscando…</span>
@@ -3900,6 +3901,8 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
         {currentTab === 'starpos' && (
           <div className="space-y-4 animate-fade-in text-left">
             <PriceFlaggedReview onToast={showToast} />
+            <VerificarGondola onToast={showToast} />
+
             <ProductosParaRevisar onToast={showToast} />
             <div className="flex items-center justify-between">
               <div>
@@ -4574,9 +4577,10 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                 {/* Input manual de barcode */}
                 <div className="flex gap-2">
                   <input 
+                    id="quick-scan-input"
                     type="text"
                     placeholder="Código de barras..."
-                    className="flex-1 border border-slate-300 rounded-lg px-3 py-2.5 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                    className="flex-1 min-w-0 min-h-[48px] border border-slate-300 rounded-lg px-3 py-2.5 text-base font-mono focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                     autoFocus
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
@@ -4731,7 +4735,7 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                           }
                         }}
                         autoFocus
-                        className="flex-1 bg-white border border-blue-300 rounded-lg p-2.5 text-sm font-black text-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-400 placeholder:font-normal placeholder:text-blue-300"
+                        className="flex-1 min-w-0 min-h-[48px] bg-white border border-blue-300 rounded-lg p-2.5 text-base font-black text-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-400 placeholder:font-normal placeholder:text-blue-300"
                       />
                       <button
                         type="button"

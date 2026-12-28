@@ -8,8 +8,14 @@ import {
   syncSalesAndDiscountStock,
   syncStockFromStarPOS,
   pullPricesFromStarPOS,
-  populateBarcodes
+  populateBarcodes,
+  fetchCatalogoStarPOS,
+  fetchCurrentStock,
+  stockPorCodigo,
+  verificarCodigoGondola,
+  planAsignacionGondola
 } from "../services/starpos";
+import type { ArticuloCatalogo, StarPOSStockRow, ProductoAppVerificacion } from "../services/starpos";
 import { requireAdmin, getAdminFirestore } from "../services/serverAuth";
 
 // Rate limiter para endpoints cron — máximo 5 requests por minuto por IP
@@ -729,6 +735,202 @@ export function starposRoutes({ firestoreDb }: { firestoreDb: Firestore }): Rout
       const msg = err instanceof Error ? err.message : String(err);
       console.warn("[StarPOS] No se pudo consultar starpos_imported_sales:", msg);
       return res.json({ success: true, sales: [], degraded: true });
+    }
+  });
+
+  // ==========================================
+  // VERIFICAR GÓNDOLA (pistola USB)
+  // ==========================================
+  //
+  // Escanear un producto y contestar en el acto qué es ese código para StarPOS
+  // y qué producto de la app lo tiene. Para que sea usable con la pistola hace
+  // falta que cada escaneo conteste al instante, pero el catálogo (~11.500
+  // códigos) y CurrentStock (~2.700 filas) tardan casi un minuto en bajar.
+  // Por eso se cargan una vez y quedan en memoria del proceso un rato.
+  //
+  // El cache es solo de lectura y se refresca a mano con /preparar. Las
+  // escrituras nunca se apoyan en él: el chequeo de código repetido va siempre
+  // contra Firestore, porque un cache viejo podría dejar pasar un duplicado.
+
+  const BARCODE_RE = /^\d{8,14}$/;
+  const GONDOLA_TTL_MS = 15 * 60 * 1000;
+
+  interface DatosGondola {
+    catalogo: ArticuloCatalogo[];
+    rows: StarPOSStockRow[];
+    productos: ProductoAppVerificacion[];
+    cargadoEn: number;
+  }
+
+  let cacheGondola: DatosGondola | null = null;
+  // Si dos escaneos llegan juntos con el cache frío, comparten la misma carga
+  // en vez de pedirle el catálogo dos veces a StarPOS.
+  let cargandoGondola: Promise<DatosGondola> | null = null;
+
+  async function leerProductosApp(): Promise<ProductoAppVerificacion[]> {
+    const adminDb = getAdminFirestore();
+    if (!adminDb) throw new Error("Falta FIREBASE_SERVICE_ACCOUNT_JSON: no se puede leer el catálogo de la app.");
+    const snap = await adminDb.collection("products").get();
+    const out: ProductoAppVerificacion[] = [];
+    snap.forEach(d => {
+      const data = d.data() as Record<string, unknown>;
+      out.push({
+        id: d.id,
+        name: typeof data.name === "string" ? data.name : "",
+        barcode: typeof data.barcode === "string" ? data.barcode : "",
+        price: data.price,
+        stockQty: data.stockQty,
+        inStock: data.inStock,
+        image: data.image,
+      });
+    });
+    return out;
+  }
+
+  async function datosGondola(forzar = false): Promise<DatosGondola> {
+    if (!forzar && cacheGondola && Date.now() - cacheGondola.cargadoEn < GONDOLA_TTL_MS) {
+      return cacheGondola;
+    }
+    if (cargandoGondola) return cargandoGondola;
+
+    cargandoGondola = (async () => {
+      const [catalogo, rows, productos] = await Promise.all([
+        fetchCatalogoStarPOS(),
+        fetchCurrentStock(500),
+        leerProductosApp(),
+      ]);
+      const datos: DatosGondola = { catalogo, rows, productos, cargadoEn: Date.now() };
+      cacheGondola = datos;
+      return datos;
+    })();
+
+    try {
+      return await cargandoGondola;
+    } finally {
+      cargandoGondola = null;
+    }
+  }
+
+  /** Refleja en el cache lo que se acaba de escribir, para que el próximo escaneo lo vea. */
+  function actualizarCache(id: string, cambios: Record<string, unknown>) {
+    if (!cacheGondola) return;
+    const p = cacheGondola.productos.find(x => x.id === id);
+    if (p) Object.assign(p, cambios);
+  }
+
+  // Carga (o recarga) catálogo + stock + productos. Devuelve solo conteos.
+  router.post("/verificar-gondola/preparar", requireAdmin, async (_req, res) => {
+    try {
+      const d = await datosGondola(true);
+      return res.json({
+        success: true,
+        catalogo: d.catalogo.length,
+        stock: d.rows.length,
+        productos: d.productos.length,
+        cargadoEn: new Date(d.cargadoEn).toISOString(),
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(502).json({ success: false, error: msg });
+    }
+  });
+
+  // Un escaneo: qué es el código en StarPOS y qué producto de la app lo tiene.
+  router.get("/verificar-gondola", requireAdmin, async (req, res) => {
+    const barcode = String(req.query.barcode || "").trim();
+    if (!BARCODE_RE.test(barcode)) {
+      return res.status(400).json({ success: false, error: "El código tiene que ser de 8 a 14 dígitos." });
+    }
+    try {
+      const d = await datosGondola();
+      const r = verificarCodigoGondola(barcode, d.catalogo, d.rows, d.productos);
+      return res.json({ success: true, cargadoEn: new Date(d.cargadoEn).toISOString(), ...r });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(502).json({ success: false, error: msg });
+    }
+  });
+
+  // Reasignar el código a un producto de la app y dejarle stock/precio al día.
+  router.post("/verificar-gondola/asignar", requireAdmin, async (req, res) => {
+    const id = String(req.body?.id || "").trim();
+    const barcode = String(req.body?.barcode || "").trim();
+
+    if (!id) return res.status(400).json({ success: false, error: "Falta el producto." });
+    if (!BARCODE_RE.test(barcode)) {
+      return res.status(400).json({ success: false, error: "El código tiene que ser de 8 a 14 dígitos." });
+    }
+
+    const adminDb = getAdminFirestore();
+    if (!adminDb) return res.status(503).json({ success: false, error: "Sin credenciales de servidor para escribir." });
+
+    try {
+      // Duplicado: siempre contra Firestore, nunca contra el cache.
+      const dup = await adminDb.collection("products").where("barcode", "==", barcode).get();
+      const otro = dup.docs.find(d => d.id !== id);
+      if (otro) {
+        const n = (otro.data() as Record<string, unknown>).name;
+        return res.status(409).json({
+          success: false,
+          error: `Ese código ya lo tiene "${typeof n === "string" ? n : otro.id}".`,
+        });
+      }
+
+      const ref = adminDb.collection("products").doc(id);
+      const snap = await ref.get();
+      if (!snap.exists) return res.status(404).json({ success: false, error: "El producto ya no existe." });
+      const actual = snap.data() as Record<string, unknown>;
+
+      const d = await datosGondola();
+      const art = d.catalogo.find(a => String(a.barcode).trim() === barcode) || null;
+      const stocks = stockPorCodigo(d.rows);
+      const stock = stocks.has(barcode) ? (stocks.get(barcode) as number) : null;
+
+      const { cambios, bajaFuerte, precioAnterior } = planAsignacionGondola(actual, art, stock, barcode);
+
+      await ref.update(cambios);
+      actualizarCache(id, cambios);
+
+      const stockFinal = typeof cambios.stockQty === "number" ? (cambios.stockQty as number) : null;
+      return res.json({
+        success: true,
+        id,
+        codigoAnterior: typeof actual.barcode === "string" ? actual.barcode : "",
+        cambios,
+        bajaFuerte,
+        precioAnterior,
+        // El POS puede decir 0 o negativo: ahí no hay mercadería real y
+        // conviene apagarlo a mano para que no se venda lo que no hay.
+        sugerirApagar: stock === null || stock <= 0,
+        stockReal: stock,
+        stockFinal,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(500).json({ success: false, error: msg });
+    }
+  });
+
+  // Apagar un producto a mano: no se vende y el sync horario no lo revive.
+  router.post("/verificar-gondola/apagar", requireAdmin, async (req, res) => {
+    const id = String(req.body?.id || "").trim();
+    if (!id) return res.status(400).json({ success: false, error: "Falta el producto." });
+
+    const adminDb = getAdminFirestore();
+    if (!adminDb) return res.status(503).json({ success: false, error: "Sin credenciales de servidor para escribir." });
+
+    try {
+      const cambios = {
+        inStock: false,
+        manualStockOverride: true,
+        manualStockOverrideAt: new Date().toISOString(),
+      };
+      await adminDb.collection("products").doc(id).update(cambios);
+      actualizarCache(id, cambios);
+      return res.json({ success: true, id, cambios });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(500).json({ success: false, error: msg });
     }
   });
 

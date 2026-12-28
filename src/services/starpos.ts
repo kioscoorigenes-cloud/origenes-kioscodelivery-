@@ -843,6 +843,12 @@ export interface CandidatoStarPOS {
   mismoPrecio: boolean;
   /** El nombre de StarPOS contiene alguna palabra del nombre de la app. */
   mismoNombre: boolean;
+  /**
+   * Unidades en CurrentStock para ese código. `undefined` = el código no
+   * aparece en CurrentStock (nunca se movió por el POS), que es distinto de 0.
+   * Lo agrega el sync; elegirCandidatos no conoce el stock.
+   */
+  stock?: number;
 }
 
 /** Producto sin código de barras: el admin lo resuelve escaneándolo. */
@@ -1260,10 +1266,20 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
       try {
         const catalogo = await fetchCatalogoStarPOS();
         result.logs.push(`🔎 Catálogo para candidatos: ${catalogo.length} códigos.`);
+        const stocks = stockPorCodigo(rows);
         let conCandidatos = 0;
         for (const p of recortada) {
           const c = elegirCandidatos({ name: p.name, price: p.price }, catalogo);
-          if (c.length > 0) { p.candidatos = c; conCandidatos++; }
+          if (c.length > 0) {
+            // El stock ayuda a descartar: un candidato en 0 difícilmente sea el
+            // que el operador tiene en la mano.
+            for (const cand of c) {
+              const u = stocks.get(cand.barcode);
+              if (typeof u === 'number') cand.stock = u;
+            }
+            p.candidatos = c;
+            conCandidatos++;
+          }
         }
         result.logs.push(`🔎 ${conCandidatos} de ${recortada.length} sin código tienen candidatos sugeridos.`);
       } catch (e: any) {
@@ -1437,6 +1453,234 @@ export function buscarDuplicadosStock(
     // mercadería que se vendió por el código equivocado.
     .sort((a, b) => b.units - a.units || a.name.localeCompare(b.name, 'es'))
     .slice(0, tope);
+}
+
+/**
+ * ──────────────────────────────────────────────────────────────────────────
+ * VERIFICAR GÓNDOLA
+ *
+ * El operador recorre la góndola con la pistola USB y escanea el producto que
+ * tiene en la mano. El problema que resuelve: muchos productos de la app
+ * arrastran un código viejo que en StarPOS ya no se usa (o nunca fue el del
+ * envase real), así que su stock y su precio quedan congelados aunque el sync
+ * corra todas las horas.
+ *
+ * Al escanear se contesta: qué es ese código para StarPOS, qué producto de la
+ * app lo tiene, y si no lo tiene ninguno, cuál de la app es probablemente el
+ * mismo producto para poder reasignarlo.
+ *
+ * Todo lo de acá abajo es puro: recibe el catálogo, el stock y los productos
+ * ya leídos. La red y la base quedan en la capa de rutas.
+ * ──────────────────────────────────────────────────────────────────────────
+ */
+
+/** Producto de la app con lo mínimo para verificarlo contra la góndola. */
+export interface ProductoAppVerificacion {
+  id: string;
+  name?: string;
+  barcode?: string;
+  price?: unknown;
+  stockQty?: unknown;
+  inStock?: unknown;
+  image?: unknown;
+}
+
+/** Un producto de la app listo para mostrar al lado del de StarPOS. */
+export interface FichaAppGondola {
+  id: string;
+  name: string;
+  barcode: string;
+  price: number;
+  stockQty: number | null;
+  inStock: boolean;
+  image?: string;
+  /** Stock en CurrentStock del código que el producto tiene HOY. */
+  stockReal: number | null;
+}
+
+export interface ProductoAppParecido extends FichaAppGondola {
+  /** Cuántas palabras clave del nombre de StarPOS comparte (1 o 2). */
+  coincidencias: number;
+  mismoPrecio: boolean;
+}
+
+export interface VerificacionGondola {
+  barcode: string;
+  /** Qué es ese código para StarPOS. `stock` es null si no aparece en CurrentStock. */
+  starpos: { name: string; price: number | null; stock: number | null } | null;
+  /** Qué producto de la app tiene ese código hoy. */
+  enLaApp: FichaAppGondola | null;
+  /** Solo se calcula cuando ningún producto de la app tiene el código. */
+  parecidos: ProductoAppParecido[];
+}
+
+/**
+ * Suma el stock de CurrentStock por código. Un mismo código puede venir
+ * repetido por ubicación, igual que en planStockSync.
+ */
+export function stockPorCodigo(rows: StarPOSStockRow[]): Map<string, number> {
+  const mapa = new Map<string, number>();
+  for (const row of rows) {
+    const code = String(row?.product?.code || '').trim();
+    const units = typeof row?.units === 'number' ? row.units : null;
+    if (!code || units === null) continue;
+    mapa.set(code, (mapa.get(code) || 0) + units);
+  }
+  return mapa;
+}
+
+/** Primer nombre que CurrentStock conoce para un código. */
+function nombreEnStock(rows: StarPOSStockRow[], code: string): string {
+  for (const row of rows) {
+    if (String(row?.product?.code || '').trim() !== code) continue;
+    const n = String(row?.product?.name || '').trim();
+    if (n) return n;
+  }
+  return '';
+}
+
+function fichaApp(p: ProductoAppVerificacion, stocks: Map<string, number>): FichaAppGondola {
+  const barcode = normBarcode(p?.barcode);
+  const ficha: FichaAppGondola = {
+    id: String(p?.id || ''),
+    name: String(p?.name || ''),
+    barcode,
+    price: typeof p?.price === 'number' ? p.price : 0,
+    stockQty: typeof p?.stockQty === 'number' ? p.stockQty : null,
+    inStock: p?.inStock === true,
+    stockReal: barcode ? (stocks.has(barcode) ? (stocks.get(barcode) as number) : null) : null,
+  };
+  const img = recorte(p?.image, 300);
+  if (img) ficha.image = img;
+  return ficha;
+}
+
+/**
+ * Busca en la app los productos que podrían ser el que se tiene en la mano.
+ *
+ * Criterio: el nombre normalizado del producto de la app contiene la PRIMERA
+ * palabra útil del nombre de StarPOS. Alcanza con una sola porque el caso
+ * típico es un nombre corto de la app ("FANTA X 2,25") contra uno del POS
+ * ("FANTA 2 1/4"): pedir dos palabras dejaría afuera justamente los que hay
+ * que corregir.
+ *
+ * El orden pone primero los que comparten las dos palabras, después los que
+ * además coinciden en precio, y después los de precio más cercano. El empate
+ * final es alfabético para que la lista no dependa del orden de Firestore.
+ *
+ * Función pura: no toca red ni base.
+ */
+export function buscarProductosAppParecidos(
+  nombreStarPOS: string,
+  precioStarPOS: number | null,
+  productos: ProductoAppVerificacion[],
+  stocks: Map<string, number>,
+  tope = 8
+): ProductoAppParecido[] {
+  const clave = palabrasUtiles(nombreStarPOS).slice(0, 2);
+  if (clave.length === 0) return [];
+  const primera = clave[0];
+  const precio = typeof precioStarPOS === 'number' && precioStarPOS > 0 ? precioStarPOS : 0;
+
+  const out: ProductoAppParecido[] = [];
+  for (const p of productos) {
+    const nombre = String(p?.name || '');
+    if (!nombre) continue;
+    const norm = normalizeName(nombre);
+    if (!norm.includes(primera)) continue;
+
+    const f = fichaApp(p, stocks);
+    out.push({
+      ...f,
+      coincidencias: clave.filter(w => norm.includes(w)).length,
+      mismoPrecio: precio > 0 && Math.abs(f.price - precio) < 0.01,
+    });
+  }
+
+  out.sort((a, b) =>
+    b.coincidencias - a.coincidencias ||
+    (b.mismoPrecio ? 1 : 0) - (a.mismoPrecio ? 1 : 0) ||
+    Math.abs(a.price - precio) - Math.abs(b.price - precio) ||
+    a.name.localeCompare(b.name, 'es')
+  );
+  return out.slice(0, tope);
+}
+
+/**
+ * Arma la respuesta completa de un escaneo de góndola.
+ *
+ * El precio sale del catálogo (/v1/Products) y el stock de CurrentStock. Un
+ * código puede estar en uno y no en el otro: si CurrentStock lo conoce pero el
+ * catálogo no, igual se muestra con el nombre que trae el stock y precio null,
+ * porque para el operador lo importante es que el código existe en el POS.
+ *
+ * Función pura: no toca red ni base.
+ */
+export function verificarCodigoGondola(
+  barcode: string,
+  catalogo: ArticuloCatalogo[],
+  rows: StarPOSStockRow[],
+  productos: ProductoAppVerificacion[],
+  tope = 8
+): VerificacionGondola {
+  const code = normBarcode(barcode);
+  const stocks = stockPorCodigo(rows);
+
+  const art = catalogo.find(a => normBarcode(a?.barcode) === code) || null;
+  const stock = stocks.has(code) ? (stocks.get(code) as number) : null;
+  const nombreSp = art?.name || nombreEnStock(rows, code);
+
+  const starpos = nombreSp
+    ? { name: nombreSp, price: art ? art.price : null, stock }
+    : null;
+
+  const enLaAppRaw = productos.find(p => normBarcode(p?.barcode) === code) || null;
+  const enLaApp = enLaAppRaw ? fichaApp(enLaAppRaw, stocks) : null;
+
+  const parecidos = (!enLaApp && starpos)
+    ? buscarProductosAppParecidos(starpos.name, starpos.price, productos, stocks, tope)
+    : [];
+
+  return { barcode: code, starpos, enLaApp, parecidos };
+}
+
+/**
+ * Qué habría que escribirle a un producto de la app al reasignarle un código.
+ *
+ * `inStock` se calcula con el mismo umbral que planStockSync para que el sync
+ * de la hora siguiente no revierta lo que acaba de quedar en pantalla.
+ *
+ * `bajaFuerte` avisa cuando el precio del POS es más de un 30% MENOR que el de
+ * la app. No bloquea —el operador tiene el producto en la mano, que es mejor
+ * evidencia que cualquier match por nombre— pero nunca se aplica en silencio.
+ *
+ * Función pura: no toca red ni base.
+ */
+export function planAsignacionGondola(
+  actual: { price?: unknown },
+  art: ArticuloCatalogo | null,
+  stock: number | null,
+  code: string
+): { cambios: Record<string, unknown>; bajaFuerte: boolean; precioAnterior: number | null } {
+  const cambios: Record<string, unknown> = { barcode: code };
+  const precioAnterior = typeof actual?.price === 'number' ? actual.price : null;
+
+  let bajaFuerte = false;
+  if (art && art.price > 0) {
+    cambios.price = art.price;
+    if (precioAnterior !== null && precioAnterior > 0 && art.price < precioAnterior * 0.7) {
+      bajaFuerte = true;
+    }
+  }
+
+  if (stock !== null) {
+    // Un negativo en el POS no se copia como negativo: en la app un stock
+    // negativo no significa nada y rompe el cartel de "quedan N".
+    cambios.stockQty = Math.max(0, Math.floor(stock));
+    cambios.inStock = stock > LOW_STOCK_THRESHOLD;
+  }
+
+  return { cambios, bajaFuerte, precioAnterior };
 }
 
 /** Overrides por defecto — se usan como fallback si Firestore no tiene datos */

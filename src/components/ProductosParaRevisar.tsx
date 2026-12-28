@@ -4,6 +4,7 @@ import { db } from '../firebase';
 import { BarcodeCapture } from './BarcodeCapture';
 import { CampoCodigoBarras } from './CampoCodigoBarras';
 import { EscaneoRapido } from './EscaneoRapido';
+import { ConfirmarCodigoStarPOS } from './ConfirmarCodigoStarPOS';
 
 /**
  * Dos listas que deja armadas el sync de StarPOS en settings/starpos_revision:
@@ -21,6 +22,8 @@ interface Candidato {
   barcode: string;
   mismoPrecio?: boolean;
   mismoNombre?: boolean;
+  /** Unidades en CurrentStock. undefined = el código no figura en el stock. */
+  stock?: number;
 }
 interface SinBarcode {
   id: string;
@@ -75,6 +78,9 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
   // Reemplazo de código en los de stock negativo: pide confirmación porque
   // pisa el código que el producto ya tenía.
   const [confirmando, setConfirmando] = useState<string | null>(null);
+  // Código escaneado o elegido que todavía no se escribió: primero se muestra
+  // qué es ese código en StarPOS y el operador confirma.
+  const [porConfirmar, setPorConfirmar] = useState<{ p: SinBarcode; code: string } | null>(null);
   const [reemplazados, setReemplazados] = useState<Record<string, string>>({});
   // Productos con el precio bloqueado: son los que más urge codificar, porque el
   // código de barras es justamente lo que destraba su precio.
@@ -111,6 +117,7 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
       await updateDoc(doc(db, 'products', p.id), { barcode: code });
       setGuardados(g => ({ ...g, [p.id]: code }));
       setAbierto(null);
+      setPorConfirmar(null);
       onToast?.(`"${p.name}" quedó con el código ${code}. El próximo sync le trae precio y stock.`);
     } catch (e: any) {
       onToast?.(`No se pudo guardar el código: ${e.message}`);
@@ -220,14 +227,43 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
         ) : (
           <>
             <ul className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-              {sinBarcodeVisibles.map(p => (
-                <li key={p.id} className="p-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-xs font-black text-slate-800 leading-tight truncate" title={p.name}>
-                        {p.name || '(sin nombre)'}
-                      </p>
-                      <span className="text-[10.5px] font-bold text-slate-500">{fmt(p.price)}</span>
+              {sinBarcodeVisibles.map(p => {
+                const candidatos = p.candidatos ?? [];
+                const confirmandoEste = porConfirmar?.p.id === p.id;
+                return (
+                <li key={p.id} className="p-2.5 space-y-2">
+                  {/* Ficha completa ANTES de escanear: estos productos nunca se
+                      renombraron (sin código no hubo con qué cruzarlos), así que
+                      se llaman "AGUA" o "CERVEZA". La foto, la categoría, la marca
+                      y la descripción son lo único que permite reconocer cuál es
+                      el que se tiene en la mano. */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      {p.image ? (
+                        <img
+                          src={p.image}
+                          alt={p.name}
+                          className="h-20 w-20 object-contain rounded-lg bg-slate-50 border border-slate-200 shrink-0"
+                        />
+                      ) : (
+                        <div className="h-20 w-20 rounded-lg bg-slate-50 border border-slate-200 shrink-0 flex items-center justify-center text-[9px] font-bold text-slate-400">
+                          sin foto
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs font-black text-slate-800 leading-tight break-words" title={p.name}>
+                          {p.name || '(sin nombre)'}
+                        </p>
+                        <p className="text-[11px] font-black text-slate-600">{fmt(p.price)}</p>
+                        {[p.cat, p.brand].filter(Boolean).length > 0 && (
+                          <p className="text-[10px] font-black text-slate-500 uppercase tracking-wide">
+                            {[p.cat, p.brand].filter(Boolean).join(' · ')}
+                          </p>
+                        )}
+                        {p.desc && (
+                          <p className="text-[10.5px] font-semibold text-slate-600 leading-snug">{p.desc}</p>
+                        )}
+                      </div>
                     </div>
                     {guardados[p.id] ? (
                       <span className="text-[10.5px] font-black text-emerald-700 shrink-0">✓ {guardados[p.id]}</span>
@@ -242,79 +278,83 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
                       </button>
                     )}
                   </div>
-                  {abierto === p.id && !guardados[p.id] && (
-                    <div className="mt-2 space-y-2 border-t border-slate-100 pt-2">
-                      {/* Ficha: estos productos no tienen nombre completo, así
-                          que la foto y la categoría son lo único que permite
-                          saber cuál es el que se tiene en la mano. */}
-                      <div className="flex items-start gap-2">
-                        {p.image && (
-                          <img
-                            src={p.image}
-                            alt={p.name}
-                            className="h-20 w-20 object-contain rounded-lg bg-slate-50 border border-slate-200 shrink-0"
-                          />
-                        )}
-                        <div className="min-w-0 text-[10.5px] font-semibold text-slate-600 leading-relaxed">
-                          {[p.cat, p.brand].filter(Boolean).length > 0 && (
-                            <p className="font-black text-slate-500 uppercase tracking-wide">
-                              {[p.cat, p.brand].filter(Boolean).join(' · ')}
-                            </p>
-                          )}
-                          {p.desc && <p>{p.desc}</p>}
-                        </div>
-                      </div>
 
+                  {/* Confirmación: qué es ese código en StarPOS, antes de escribir. */}
+                  {confirmandoEste && porConfirmar && (
+                    <ConfirmarCodigoStarPOS
+                      barcode={porConfirmar.code}
+                      precioApp={p.price}
+                      nombreApp={p.name}
+                      guardando={busyId === p.id}
+                      onConfirmar={() => guardarBarcode(p, porConfirmar.code)}
+                      onVolver={() => setPorConfirmar(null)}
+                    />
+                  )}
+
+                  {/* Candidatos de StarPOS, también antes de escanear. */}
+                  {!guardados[p.id] && !confirmandoEste && (
+                    <div className="space-y-1.5">
+                      <p className="text-[10px] font-black text-slate-700 uppercase tracking-wide">
+                        ¿Es alguno de estos?
+                      </p>
+                      {candidatos.length === 0 ? (
+                        <p className="text-[10.5px] font-semibold text-slate-500">
+                          No encontramos un producto parecido en StarPOS.
+                        </p>
+                      ) : (
+                        <ul className="space-y-1.5">
+                          {candidatos.map(c => (
+                            <li
+                              key={c.barcode}
+                              className="border border-slate-200 rounded-lg p-2 flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-[11px] font-black text-slate-800 leading-tight break-words">
+                                  {c.name}
+                                </p>
+                                <p className="text-[9.5px] font-semibold text-slate-500 tabular-nums break-all">
+                                  {fmt(c.price)}
+                                  {' · '}
+                                  {typeof c.stock === 'number' ? `${c.stock} u.` : 'sin stock'}
+                                  {' · '}
+                                  {c.barcode}
+                                  {c.mismoPrecio ? ' · mismo precio' : ''}
+                                  {c.mismoNombre ? ' · nombre' : ''}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={busyId === p.id}
+                                onClick={() => setPorConfirmar({ p, code: c.barcode })}
+                                className="min-h-[40px] px-2.5 text-[10px] font-black rounded-lg bg-[#1E3A5F] text-white shrink-0 disabled:opacity-50"
+                              >
+                                Usar este código
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+
+                  {abierto === p.id && !guardados[p.id] && !confirmandoEste && (
+                    <div className="space-y-2 border-t border-slate-100 pt-2">
                       <CampoCodigoBarras
                         label={`Código de barras de ${p.name}`}
                         disabled={busyId === p.id}
-                        onCodigo={code => guardarBarcode(p, code)}
+                        onCodigo={code => setPorConfirmar({ p, code })}
                       />
-
-                      {(p.candidatos ?? []).length > 0 && (
-                        <div className="space-y-1.5">
-                          <p className="text-[10px] font-black text-slate-700 uppercase tracking-wide">
-                            Posibles productos en StarPOS
-                          </p>
-                          <ul className="space-y-1.5">
-                            {(p.candidatos ?? []).map(c => (
-                              <li
-                                key={c.barcode}
-                                className="border border-slate-200 rounded-lg p-2 flex items-center justify-between gap-2"
-                              >
-                                <div className="min-w-0">
-                                  <p className="text-[11px] font-black text-slate-800 leading-tight break-words">
-                                    {c.name}
-                                  </p>
-                                  <p className="text-[9.5px] font-semibold text-slate-500 tabular-nums">
-                                    {fmt(c.price)} · {c.barcode}
-                                    {c.mismoPrecio ? ' · mismo precio' : ''}
-                                    {c.mismoNombre ? ' · nombre' : ''}
-                                  </p>
-                                </div>
-                                <button
-                                  type="button"
-                                  disabled={busyId === p.id}
-                                  onClick={() => guardarBarcode(p, c.barcode)}
-                                  className="min-h-[40px] px-2.5 text-[10px] font-black rounded-lg bg-[#1E3A5F] text-white shrink-0 disabled:opacity-50"
-                                >
-                                  Usar este código
-                                </button>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
 
                       <BarcodeCapture
                         label={`Código de barras de ${p.name}`}
-                        onDetected={code => guardarBarcode(p, code)}
+                        onDetected={code => setPorConfirmar({ p, code })}
                         onCancel={() => setAbierto(null)}
                       />
                     </div>
                   )}
                 </li>
-              ))}
+                );
+              })}
             </ul>
             {!verTodosSinBarcode && sinBarcode.length > TOPE_VISIBLE && (
               <button
