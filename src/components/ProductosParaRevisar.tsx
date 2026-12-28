@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { collection, doc, onSnapshot, query, updateDoc, where } from 'firebase/firestore';
+import { collection, doc, getDocs, onSnapshot, query, updateDoc, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { BarcodeCapture } from './BarcodeCapture';
+import { CampoCodigoBarras } from './CampoCodigoBarras';
 import { EscaneoRapido } from './EscaneoRapido';
 
 /**
@@ -14,7 +15,24 @@ import { EscaneoRapido } from './EscaneoRapido';
  *
  * Todo es de solo lectura salvo el botón de cargar código de barras.
  */
-interface SinBarcode { id: string; name: string; price: number; inStock?: boolean }
+interface Candidato {
+  name: string;
+  price: number;
+  barcode: string;
+  mismoPrecio?: boolean;
+  mismoNombre?: boolean;
+}
+interface SinBarcode {
+  id: string;
+  name: string;
+  price: number;
+  inStock?: boolean;
+  image?: string;
+  cat?: string;
+  brand?: string;
+  desc?: string;
+  candidatos?: Candidato[];
+}
 interface StockNegativo { name: string; barcode: string; units: number }
 
 interface Revision {
@@ -69,6 +87,15 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
   const guardarBarcode = async (p: SinBarcode, code: string) => {
     setBusyId(p.id);
     try {
+      // Mismo control que el escaneo rápido: dos productos con el mismo código
+      // se pelean el precio y el stock en cada sync.
+      const dup = await getDocs(query(collection(db, 'products'), where('barcode', '==', code)));
+      const otro = dup.docs.find(d => d.id !== p.id);
+      if (otro) {
+        const nombreOtro = (otro.data() as any)?.name || otro.id;
+        onToast?.(`Ese código ya es de "${nombreOtro}". No se guardó.`);
+        return;
+      }
       await updateDoc(doc(db, 'products', p.id), { barcode: code });
       setGuardados(g => ({ ...g, [p.id]: code }));
       setAbierto(null);
@@ -174,11 +201,75 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
                     )}
                   </div>
                   {abierto === p.id && !guardados[p.id] && (
-                    <BarcodeCapture
-                      label={`Código de barras de ${p.name}`}
-                      onDetected={code => guardarBarcode(p, code)}
-                      onCancel={() => setAbierto(null)}
-                    />
+                    <div className="mt-2 space-y-2 border-t border-slate-100 pt-2">
+                      {/* Ficha: estos productos no tienen nombre completo, así
+                          que la foto y la categoría son lo único que permite
+                          saber cuál es el que se tiene en la mano. */}
+                      <div className="flex items-start gap-2">
+                        {p.image && (
+                          <img
+                            src={p.image}
+                            alt={p.name}
+                            className="h-20 w-20 object-contain rounded-lg bg-slate-50 border border-slate-200 shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0 text-[10.5px] font-semibold text-slate-600 leading-relaxed">
+                          {[p.cat, p.brand].filter(Boolean).length > 0 && (
+                            <p className="font-black text-slate-500 uppercase tracking-wide">
+                              {[p.cat, p.brand].filter(Boolean).join(' · ')}
+                            </p>
+                          )}
+                          {p.desc && <p>{p.desc}</p>}
+                        </div>
+                      </div>
+
+                      <CampoCodigoBarras
+                        label={`Código de barras de ${p.name}`}
+                        disabled={busyId === p.id}
+                        onCodigo={code => guardarBarcode(p, code)}
+                      />
+
+                      {(p.candidatos ?? []).length > 0 && (
+                        <div className="space-y-1.5">
+                          <p className="text-[10px] font-black text-slate-700 uppercase tracking-wide">
+                            Posibles productos en StarPOS
+                          </p>
+                          <ul className="space-y-1.5">
+                            {(p.candidatos ?? []).map(c => (
+                              <li
+                                key={c.barcode}
+                                className="border border-slate-200 rounded-lg p-2 flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <p className="text-[11px] font-black text-slate-800 leading-tight break-words">
+                                    {c.name}
+                                  </p>
+                                  <p className="text-[9.5px] font-semibold text-slate-500 tabular-nums">
+                                    {fmt(c.price)} · {c.barcode}
+                                    {c.mismoPrecio ? ' · mismo precio' : ''}
+                                    {c.mismoNombre ? ' · nombre' : ''}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={busyId === p.id}
+                                  onClick={() => guardarBarcode(p, c.barcode)}
+                                  className="min-h-[40px] px-2.5 text-[10px] font-black rounded-lg bg-[#1E3A5F] text-white shrink-0 disabled:opacity-50"
+                                >
+                                  Usar este código
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      <BarcodeCapture
+                        label={`Código de barras de ${p.name}`}
+                        onDetected={code => guardarBarcode(p, code)}
+                        onCancel={() => setAbierto(null)}
+                      />
+                    </div>
                   )}
                 </li>
               ))}

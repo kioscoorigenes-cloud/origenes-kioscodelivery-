@@ -810,6 +810,22 @@ export interface StockNegative {
   units: number;
 }
 
+/**
+ * Un artículo de StarPOS que podría ser este producto. Se calcula en el sync
+ * (donde ya está el catálogo entero) y se guarda junto al producto, así el
+ * celular no tiene que bajarse los 11.000 artículos para elegir.
+ */
+export interface CandidatoStarPOS {
+  /** Nombre completo en StarPOS, que es justamente lo que falta en la app. */
+  name: string;
+  price: number;
+  barcode: string;
+  /** El precio de venta coincide con el de la app. */
+  mismoPrecio: boolean;
+  /** El nombre de StarPOS contiene alguna palabra del nombre de la app. */
+  mismoNombre: boolean;
+}
+
 /** Producto sin código de barras: el admin lo resuelve escaneándolo. */
 export interface SinBarcode {
   id: string;
@@ -817,6 +833,15 @@ export interface SinBarcode {
   price: number;
   /** Si hoy se muestra en la tienda. Ordena la cola del escaneo rápido. */
   inStock: boolean;
+  // Estos productos nunca se renombraron (sin código no hubo con qué cruzarlos),
+  // así que se llaman "CERVEZA" o "VINO". Lo único que permite reconocerlos en
+  // la mano es la foto y la ficha, por eso viajan con la lista.
+  image?: string;
+  cat?: string;
+  brand?: string;
+  desc?: string;
+  /** Hasta 8 artículos de StarPOS que podrían ser este producto. */
+  candidatos?: CandidatoStarPOS[];
 }
 
 export interface StockPlan {
@@ -902,6 +927,56 @@ export async function fetchCurrentStock(
   return rows;
 }
 
+/**
+ * Trae el catálogo de StarPOS reducido a {nombre, precio, código}, que es lo
+ * único que hace falta para proponer candidatos. Un artículo con varios códigos
+ * aporta una entrada por código.
+ *
+ * Se descartan los que no tienen precio: sin precio no sirven ni para
+ * identificar el producto en la mano ni para cruzar por importe.
+ */
+export async function fetchCatalogoStarPOS(): Promise<ArticuloCatalogo[]> {
+  const response = await authenticatedFetch('/v1/Products', {}, 180000);
+  if (!response.ok) throw new Error(`Fallo al consultar productos (Status: ${response.status})`);
+  const data = await safeJsonParse<unknown>(response, '/v1/Products');
+
+  let crudos: StarPOSProduct[];
+  if (Array.isArray(data)) {
+    crudos = data;
+  } else if (data && typeof data === 'object') {
+    const d = data as Record<string, unknown>;
+    const c = d.Products || d.products || d.payload || d.data || d.items;
+    crudos = Array.isArray(c) ? (c as StarPOSProduct[]) : [];
+  } else {
+    crudos = [];
+  }
+
+  const catalogo: ArticuloCatalogo[] = [];
+  for (const sp of crudos) {
+    if (!sp || !sp.name) continue;
+
+    let price: number | null = null;
+    if (Array.isArray(sp.products_prices)) {
+      for (const pp of sp.products_prices) {
+        if (typeof pp.price_sell === 'number' && pp.price_sell > 0) { price = pp.price_sell; break; }
+        if (typeof pp.price === 'number' && pp.price > 0 && price === null) price = pp.price;
+      }
+    }
+    if (price === null || price <= 0) continue;
+
+    const codigos: string[] = [];
+    if (typeof sp.code === 'string') codigos.push(sp.code);
+    if (Array.isArray(sp.products_codes)) {
+      for (const pc of sp.products_codes) if (pc && typeof pc.code === 'string') codigos.push(pc.code);
+    }
+    for (const c of codigos) {
+      const bc = c.trim();
+      if (BARCODE_RE.test(bc)) catalogo.push({ name: sp.name, price, barcode: bc });
+    }
+  }
+  return catalogo;
+}
+
 type ProductoParaStock = {
   id: string;
   name?: string;
@@ -910,7 +985,20 @@ type ProductoParaStock = {
   stockQty?: unknown;
   inStock?: unknown;
   manualStockOverride?: unknown;
+  // Solo para la ficha de los que quedan sin código: no intervienen en el plan.
+  image?: unknown;
+  cat?: unknown;
+  brand?: unknown;
+  desc?: unknown;
 };
+
+/** Recorta un texto para que la lista de revisión no se acerque al límite de 1 MB. */
+function recorte(v: unknown, max: number): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const t = v.trim();
+  if (!t) return undefined;
+  return t.length > max ? t.slice(0, max) : t;
+}
 
 /**
  * Función pura: cruza los productos de Firestore con los registros de
@@ -968,12 +1056,23 @@ export function planStockSync(
       // admin lo puede arreglar escaneándolo; si lo tiene, el problema es que
       // StarPOS no lo conoce y escanear no cambia nada.
       if (!BARCODE_RE.test(porCampo) && !porId) {
-        plan.sinBarcode.push({
+        // Las claves opcionales se agregan solo si tienen valor: Firestore
+        // rechaza el documento entero si alguna viene en undefined.
+        const ficha: SinBarcode = {
           id: p.id,
           name: String(p.name || ''),
           price: typeof p.price === 'number' ? p.price : 0,
           inStock: p.inStock === true,
-        });
+        };
+        const image = recorte(p.image, 300);
+        const cat = recorte(p.cat, 50);
+        const brand = recorte(p.brand, 100);
+        const desc = recorte(p.desc, 160);
+        if (image) ficha.image = image;
+        if (cat) ficha.cat = cat;
+        if (brand) ficha.brand = brand;
+        if (desc) ficha.desc = desc;
+        plan.sinBarcode.push(ficha);
       }
       plan.sinRegistroEnStarPOS++;
       continue;
@@ -1115,10 +1214,29 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
     // Se recortan para no acercarse al límite de 1 MB por documento.
     if (adminDb) {
       const TOPE = 300;
+      const recortada = plan.sinBarcode.slice(0, TOPE);
+
+      // Candidatos de StarPOS para cada producto sin código. Se calculan acá,
+      // una vez por sync, porque el celular no puede bajarse 11.000 artículos
+      // para resolverlo en pantalla. Si falla, la lista igual se guarda: los
+      // candidatos son una ayuda, no un requisito para escanear.
+      try {
+        const catalogo = await fetchCatalogoStarPOS();
+        result.logs.push(`🔎 Catálogo para candidatos: ${catalogo.length} códigos.`);
+        let conCandidatos = 0;
+        for (const p of recortada) {
+          const c = elegirCandidatos({ name: p.name, price: p.price }, catalogo);
+          if (c.length > 0) { p.candidatos = c; conCandidatos++; }
+        }
+        result.logs.push(`🔎 ${conCandidatos} de ${recortada.length} sin código tienen candidatos sugeridos.`);
+      } catch (e: any) {
+        result.logs.push(`⚠️ No se pudieron calcular los candidatos de StarPOS: ${e.message}`);
+      }
+
       try {
         await adminDb.collection('settings').doc('starpos_revision').set({
           actualizadoEn: new Date().toISOString(),
-          sinBarcode: plan.sinBarcode.slice(0, TOPE),
+          sinBarcode: recortada,
           sinBarcodeTotal: plan.sinBarcode.length,
           stockNegativo: plan.negativos.slice(0, TOPE),
           stockNegativoTotal: plan.negativos.length,
@@ -1159,6 +1277,67 @@ const normalizeName = (n: string) =>
 
 /** Palabras genéricas que no aportan al matching */
 const GENERIC_WORDS = new Set(['el','la','los','las','de','del','con','sin','en','por','para','un','una','pack','x','al','natural','clasica','clasico','classic','original','ml','1l','500ml','1kg','500g','200g','100g','250g','90g','80g','60g','117g','135g','190g','400g','520g','900ml','170g']);
+
+/** Artículo de StarPOS reducido a lo necesario para proponerlo como candidato. */
+export interface ArticuloCatalogo {
+  name: string;
+  price: number;
+  barcode: string;
+}
+
+/**
+ * Elige qué artículos de StarPOS podrían ser un producto de la app que no tiene
+ * código de barras.
+ *
+ * Estos productos se llaman "CERVEZA" o "VINO" porque nunca se los pudo cruzar
+ * con StarPOS para renombrarlos. Las dos únicas señales disponibles son:
+ *
+ *  - el precio de venta, que en general es idéntico porque la app se cargó
+ *    copiando los precios del POS;
+ *  - que el nombre completo de StarPOS contenga la palabra genérica de la app
+ *    ("CERVEZA" aparece dentro de "CERVEZA QUILMES 1L").
+ *
+ * Se devuelven primero los que cumplen las dos, después los que cumplen una.
+ * El orden desempata alfabéticamente para que la lista sea estable entre
+ * corridas y los tests no dependan del orden del array de la API.
+ *
+ * Función pura: no toca red ni base.
+ */
+export function elegirCandidatos(
+  producto: { name: string; price: number },
+  catalogo: ArticuloCatalogo[],
+  tope = 8
+): CandidatoStarPOS[] {
+  // Palabras utilizables del nombre de la app: sin acentos, sin genéricas y de
+  // al menos 3 letras, para que "x" o "de" no matcheen con medio catálogo.
+  const palabras = normalizeName(String(producto.name || ''))
+    .split(' ')
+    .filter(w => w.length >= 3 && !GENERIC_WORDS.has(w));
+
+  const precioApp = typeof producto.price === 'number' ? producto.price : 0;
+  const vistos = new Set<string>();
+  const candidatos: CandidatoStarPOS[] = [];
+
+  for (const art of catalogo) {
+    const barcode = String(art?.barcode || '').trim();
+    if (!BARCODE_RE.test(barcode) || vistos.has(barcode)) continue;
+
+    const nombreSp = String(art?.name || '');
+    const normSp = normalizeName(nombreSp);
+    const mismoNombre = palabras.length > 0 && palabras.some(w => normSp.includes(w));
+    const mismoPrecio = precioApp > 0 && Math.abs(art.price - precioApp) < 0.01;
+    if (!mismoNombre && !mismoPrecio) continue;
+
+    vistos.add(barcode);
+    candidatos.push({ name: nombreSp, price: art.price, barcode, mismoPrecio, mismoNombre });
+  }
+
+  const puntaje = (c: CandidatoStarPOS) => (c.mismoPrecio ? 1 : 0) + (c.mismoNombre ? 1 : 0);
+  candidatos.sort(
+    (a, b) => puntaje(b) - puntaje(a) || a.name.localeCompare(b.name, 'es')
+  );
+  return candidatos.slice(0, tope);
+}
 
 /** Overrides por defecto — se usan como fallback si Firestore no tiene datos */
 const DEFAULT_OVERRIDES: Record<string, string[]> = {
