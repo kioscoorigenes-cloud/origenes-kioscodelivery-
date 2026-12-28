@@ -9,6 +9,7 @@ import { playChime } from './utils/audio';
 import { requestNotificationPermission, notifyNewOrder, notifyOrderStatusChange } from './utils/pushNotifications';
 import { orderStatusLabel } from './utils/orderStatus';
 import { authedFetch } from './utils/authedFetch';
+import type { EstadoSyncPasos } from './utils/estadoSync';
 import { collection, onSnapshot, doc, setDoc, deleteDoc, addDoc } from 'firebase/firestore';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { db, auth, handleFirestoreError, OperationType } from './firebase';
@@ -241,7 +242,7 @@ export default function App() {
   const [deliveryZones, setDeliveryZones] = useState<DeliveryZone[]>([]);
   const [combos, setCombos] = useState<Combo[]>([]);
   const [deliveryCutoffHour, setDeliveryCutoffHour] = useState<number>(21);
-  const [lastSyncSuccess, setLastSyncSuccess] = useState<string | null>(null);
+  const [estadoSync, setEstadoSync] = useState<EstadoSyncPasos | null>(null);
 
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, (user) => {
@@ -587,10 +588,7 @@ export default function App() {
 
     const unsubSyncState = onSnapshot(doc(db, 'settings', 'starpos_sync_state'), (docSnap) => {
       if (docSnap.exists()) {
-        const data = docSnap.data();
-        if (typeof data.lastSyncSuccess === 'string') {
-          setLastSyncSuccess(data.lastSyncSuccess);
-        }
+        setEstadoSync(docSnap.data() as EstadoSyncPasos);
       }
     }, () => { /* ignore read errors for non-admin */ });
 
@@ -1073,7 +1071,7 @@ export default function App() {
             hasMoreProducts={hasMore}
             loadMoreProducts={loadMoreProducts}
             deliveryCutoffHour={deliveryCutoffHour}
-            lastSyncSuccess={lastSyncSuccess}
+            estadoSync={estadoSync}
           />
         ) : (
           <Suspense fallback={

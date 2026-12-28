@@ -14,10 +14,12 @@ import {
   stockPorCodigo,
   verificarCodigoGondola,
   planAsignacionGondola,
-  assertCamposAsignacion
+  assertCamposAsignacion,
+  guardarEstadoPaso
 } from "../services/starpos";
-import type { ArticuloCatalogo, StarPOSStockRow, ProductoAppVerificacion } from "../services/starpos";
+import type { ArticuloCatalogo, StarPOSStockRow, ProductoAppVerificacion, PasoSync } from "../services/starpos";
 import { requireAdmin, getAdminFirestore } from "../services/serverAuth";
+import { logger } from "../services/logger";
 
 // Rate limiter para endpoints cron — máximo 5 requests por minuto por IP
 const cronLimiter = rateLimit({
@@ -532,95 +534,204 @@ export function starposRoutes({ firestoreDb }: { firestoreDb: Firestore }): Rout
   });
 
   // ==========================================
+  // SYNC POR PASOS (cron)
+  // Los tres pasos corrían encadenados dentro de un solo request de /auto-sync,
+  // y el de stock iba último: si el request se cortaba o el paso tiraba error,
+  // el stock quedaba sin correr y nadie se enteraba (el error se devolvía en la
+  // respuesta HTTP que el cron descarta). Ahora cada paso tiene su propio
+  // endpoint, loguea con pino y deja su timestamp/error en Firestore.
+  // ==========================================
+
+  const cronAutorizado = (req: { headers: Record<string, unknown> }): boolean => {
+    const expected = process.env.CRON_SECRET_TOKEN;
+    return Boolean(expected) && req.headers["x-cron-token"] === expected;
+  };
+
+  const starposConfigurado = (): boolean => Boolean(
+    process.env.STARPOS_USER_ID && process.env.STARPOS_SECRET && process.env.STARPOS_SERVICE_URL
+  );
+
+  const mensajeDe = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+  /** Último log con error, para no guardar un error vacío cuando success es false. */
+  const ultimoError = (logs: string[]): string => {
+    const malos = logs.filter(l => l.includes("❌") || l.includes("⚠️"));
+    return malos.length > 0 ? malos[malos.length - 1] : "El paso terminó sin éxito";
+  };
+
+  interface PasoCorrido<T> { result: T; durationMs: number; error: string | null; }
+
+  /** Cronometra, loguea y persiste el resultado de un paso. */
+  async function finalizarPaso<T extends { success: boolean; logs: string[] }>(
+    paso: PasoSync, result: T, t0: number, error: string | null
+  ): Promise<PasoCorrido<T>> {
+    const durationMs = Date.now() - t0;
+    const ok = result.success && !error;
+    const errorFinal = ok ? null : (error || ultimoError(result.logs));
+    if (ok) {
+      logger.info({ paso, durationMs }, "[StarPOS] paso del sync OK");
+    } else {
+      logger.error({ paso, durationMs, err: errorFinal }, "[StarPOS] paso del sync falló");
+    }
+    await guardarEstadoPaso(paso, { ok, error: errorFinal, durationMs });
+    return { result, durationMs, error: errorFinal };
+  }
+
+  type ResultadoVentas = { success: boolean; ticketsFetched: number; closedCashFetched: number; stockReductions: unknown[]; logs: string[] };
+  type ResultadoPrecios = { success: boolean; updatedCount: number; logs: string[]; noMatchNames?: string[] };
+  type ResultadoStock = { success: boolean; syncedCount: number; logs: string[]; plan?: { ocultados?: unknown[]; negativos?: unknown[] } };
+
+  async function pasoVentas(): Promise<PasoCorrido<ResultadoVentas>> {
+    const t0 = Date.now();
+    const result: ResultadoVentas = { success: false, ticketsFetched: 0, closedCashFetched: 0, stockReductions: [], logs: [] };
+    let error: string | null = null;
+    try {
+      const adminDb = getAdminFirestore();
+      if (!adminDb) throw new Error("Firebase admin no disponible");
+      const snap = await adminDb.collection("products").get();
+      const products: Record<string, unknown>[] = [];
+      snap.forEach(d => products.push({ id: d.id, ...d.data() }));
+      const r = await syncSalesAndDiscountStock(products as never[]);
+      Object.assign(result, r);
+      if (!r.success) error = ultimoError(r.logs);
+    } catch (e: unknown) {
+      error = mensajeDe(e);
+      result.logs.push(`⚠️ Error al sincronizar ventas/stock: ${error}`);
+    }
+    return finalizarPaso("Sales", result, t0, error);
+  }
+
+  async function pasoPrecios(): Promise<PasoCorrido<ResultadoPrecios>> {
+    const t0 = Date.now();
+    const result: ResultadoPrecios = { success: false, updatedCount: 0, logs: [] };
+    let error: string | null = null;
+    try {
+      const r = await pullPricesFromStarPOS();
+      Object.assign(result, r);
+      if (!r.success) error = ultimoError(r.logs);
+    } catch (e: unknown) {
+      error = mensajeDe(e);
+      result.logs.push(`⚠️ Error al sincronizar precios: ${error}`);
+    }
+    return finalizarPaso("Prices", result, t0, error);
+  }
+
+  async function pasoStock(): Promise<PasoCorrido<ResultadoStock>> {
+    const t0 = Date.now();
+    const result: ResultadoStock = { success: false, syncedCount: 0, logs: [] };
+    let error: string | null = null;
+    try {
+      const r = await syncStockFromStarPOS();
+      Object.assign(result, r);
+      if (!r.success) error = ultimoError(r.logs);
+    } catch (e: unknown) {
+      error = mensajeDe(e);
+      result.logs.push(`⚠️ Error al sincronizar stock: ${error}`);
+    }
+    return finalizarPaso("Stock", result, t0, error);
+  }
+
+  // 1 de 3: ventas (tickets y cierres de caja)
+  router.post("/sync-sales-cron", cronLimiter, async (req, res) => {
+    if (!cronAutorizado(req)) return res.status(401).json({ success: false, error: "Token inválido" });
+    if (!starposConfigurado()) return res.json({ success: false, error: "StarPOS no configurado" });
+    const p = await pasoVentas();
+    return res.json({
+      success: p.result.success,
+      paso: "ventas",
+      durationMs: p.durationMs,
+      error: p.error,
+      timestamp: new Date().toISOString(),
+      ticketsFetched: p.result.ticketsFetched,
+      closedCashFetched: p.result.closedCashFetched,
+      stockReductions: p.result.stockReductions.length,
+      logs: p.result.logs
+    });
+  });
+
+  // 2 de 3: precios desde el catálogo de StarPOS
+  router.post("/sync-prices-cron", cronLimiter, async (req, res) => {
+    if (!cronAutorizado(req)) return res.status(401).json({ success: false, error: "Token inválido" });
+    if (!starposConfigurado()) return res.json({ success: false, error: "StarPOS no configurado" });
+    const p = await pasoPrecios();
+    return res.json({
+      success: p.result.success,
+      paso: "precios",
+      durationMs: p.durationMs,
+      error: p.error,
+      timestamp: new Date().toISOString(),
+      pricesUpdated: p.result.updatedCount,
+      logs: p.result.logs,
+      noMatch: p.result.noMatchNames || []
+    });
+  });
+
+  // 3 de 3: stock desde /v1/CurrentStock. Es el que se venía cayendo.
+  router.post("/sync-stock-cron", cronLimiter, async (req, res) => {
+    if (!cronAutorizado(req)) return res.status(401).json({ success: false, error: "Token inválido" });
+    if (!starposConfigurado()) return res.json({ success: false, error: "StarPOS no configurado" });
+    const p = await pasoStock();
+    return res.json({
+      success: p.result.success,
+      paso: "stock",
+      durationMs: p.durationMs,
+      error: p.error,
+      timestamp: new Date().toISOString(),
+      stockUpdated: p.result.syncedCount,
+      stockOcultados: p.result.plan?.ocultados?.length ?? 0,
+      stockNegativos: p.result.plan?.negativos?.length ?? 0,
+      logs: p.result.logs
+    });
+  });
+
+  // ==========================================
   // AUTO-SYNC DIARIO (llamado por cron/scheduled task)
-  // Protegido por token secreto en lugar de auth de admin
+  // Se mantiene por compatibilidad con la tarea programada que ya existe:
+  // internamente corre los mismos tres pasos, uno atrás del otro.
+  // Tarda entre 2 y 4 minutos, así que conviene migrar a los tres endpoints.
   // ==========================================
   router.post("/auto-sync", cronLimiter, async (req, res) => {
-    const token = req.headers["x-cron-token"];
-    const expected = process.env.CRON_SECRET_TOKEN;
-
-    if (!expected || token !== expected) {
+    if (!cronAutorizado(req)) {
       return res.status(401).json({ success: false, error: "Token inválido" });
     }
-
-    const config = {
-      userId: process.env.STARPOS_USER_ID || "",
-      secret: process.env.STARPOS_SECRET || "",
-      serviceUrl: process.env.STARPOS_SERVICE_URL || ""
-    };
-
-    if (!config.userId || !config.secret || !config.serviceUrl) {
+    if (!starposConfigurado()) {
       return res.json({ success: false, error: "StarPOS no configurado" });
     }
 
     try {
-      // Leer productos de Firestore
-      const adminDb = getAdminFirestore();
-      if (!adminDb) {
-        return res.status(500).json({ success: false, error: "Firebase admin no disponible" });
-      }
+      const ventas = await pasoVentas();
+      const precios = await pasoPrecios();
+      // El stock va último a propósito: StarPOS es la fuente de verdad de las
+      // unidades, así que pisa lo que hayan dejado los pasos anteriores.
+      const stock = await pasoStock();
 
-      const snap = await adminDb.collection("products").get();
-      const products: Record<string, unknown>[] = [];
-      snap.forEach(d => products.push({ id: d.id, ...d.data() }));
-
-      // 1. Sync ventas y descontar stock (no bloquea precios si falla)
-      let salesResult: { success: boolean; ticketsFetched: number; closedCashFetched: number; stockReductions: any[]; logs: string[] } = {
-        success: false, ticketsFetched: 0, closedCashFetched: 0, stockReductions: [], logs: []
-      };
-      try {
-        salesResult = await syncSalesAndDiscountStock(products as any[]);
-      } catch (salesErr: unknown) {
-        const smsg = salesErr instanceof Error ? salesErr.message : String(salesErr);
-        salesResult.logs.push(`⚠️ Error al sincronizar ventas/stock: ${smsg}`);
-      }
-
-      // 2. Sync precios desde StarPOS (independiente de ventas)
-      let pricesResult: { success: boolean; updatedCount: number; logs: string[]; noMatchNames?: string[] } = {
-        success: false, updatedCount: 0, logs: []
-      };
-      try {
-        pricesResult = await pullPricesFromStarPOS();
-      } catch (priceErr: unknown) {
-        const pmsg = priceErr instanceof Error ? priceErr.message : String(priceErr);
-        pricesResult.logs.push(`⚠️ Error al sincronizar precios: ${pmsg}`);
-      }
-
-      // 3. Sync de stock desde /v1/CurrentStock. Va ÚLTIMO a propósito:
-      // StarPOS es la fuente de verdad del stock, así que sus unidades pisan
-      // lo que hayan dejado los pasos anteriores.
-      let stockResult: { success: boolean; syncedCount: number; logs: string[]; plan?: any } = {
-        success: false, syncedCount: 0, logs: []
-      };
-      try {
-        stockResult = await syncStockFromStarPOS();
-      } catch (stockErr: unknown) {
-        const stmsg = stockErr instanceof Error ? stockErr.message : String(stockErr);
-        stockResult.logs.push(`⚠️ Error al sincronizar stock: ${stmsg}`);
-      }
-
-      // success: true si al menos una de las tres operaciones funcionó
-      const overallSuccess = salesResult.success || pricesResult.success || stockResult.success;
+      const overallSuccess = ventas.result.success || precios.result.success || stock.result.success;
 
       return res.json({
         success: overallSuccess,
         timestamp: new Date().toISOString(),
-        ticketsFetched: salesResult.ticketsFetched,
-        closedCashFetched: salesResult.closedCashFetched,
-        stockReductions: salesResult.stockReductions.length,
-        pricesUpdated: pricesResult.updatedCount,
-        stockUpdated: stockResult.syncedCount,
-        stockOcultados: stockResult.plan?.ocultados?.length ?? 0,
-        stockNegativos: stockResult.plan?.negativos?.length ?? 0,
-        salesSuccess: salesResult.success,
-        pricesSuccess: pricesResult.success,
-        stockSuccess: stockResult.success,
-        logs: [...salesResult.logs, "---", ...pricesResult.logs, "---", ...stockResult.logs],
-        noMatch: pricesResult.noMatchNames || []
+        ticketsFetched: ventas.result.ticketsFetched,
+        closedCashFetched: ventas.result.closedCashFetched,
+        stockReductions: ventas.result.stockReductions.length,
+        pricesUpdated: precios.result.updatedCount,
+        stockUpdated: stock.result.syncedCount,
+        stockOcultados: stock.result.plan?.ocultados?.length ?? 0,
+        stockNegativos: stock.result.plan?.negativos?.length ?? 0,
+        salesSuccess: ventas.result.success,
+        pricesSuccess: precios.result.success,
+        stockSuccess: stock.result.success,
+        salesDurationMs: ventas.durationMs,
+        pricesDurationMs: precios.durationMs,
+        stockDurationMs: stock.durationMs,
+        salesError: ventas.error,
+        pricesError: precios.error,
+        stockError: stock.error,
+        logs: [...ventas.result.logs, "---", ...precios.result.logs, "---", ...stock.result.logs],
+        noMatch: precios.result.noMatchNames || []
       });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error("[StarPOS] auto-sync error:", err);
+      const msg = mensajeDe(err);
+      logger.error({ err: msg }, "[StarPOS] auto-sync error");
       return res.status(502).json({
         success: false,
         error: msg || "Error en auto-sync",

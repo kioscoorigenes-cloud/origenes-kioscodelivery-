@@ -64,6 +64,50 @@ export function guessCategoryFromName(name: string): string {
 // Con 3 se ocultaban 483 productos que SÍ tenían mercadería.
 const LOW_STOCK_THRESHOLD = 1;
 
+// ==========================================
+// ESTADO POR PASO DEL SYNC
+// Cada paso de /auto-sync (ventas, precios, stock) deja su propio timestamp,
+// su error y cuanto tardo en settings/starpos_sync_state. Antes habia un solo
+// lastSyncSuccess que lo escribia el paso de PRECIOS, asi que si el paso de
+// stock fallaba nadie se enteraba: la alerta del admin seguia en verde.
+// ==========================================
+
+/** Los tres pasos del sync, tal como se nombran en Firestore (lastSalesOk, etc). */
+export type PasoSync = 'Sales' | 'Prices' | 'Stock';
+
+export interface ResultadoPaso {
+  ok: boolean;
+  /** Mensaje de error si fallo, null si salio bien. */
+  error: string | null;
+  durationMs: number;
+}
+
+/**
+ * Arma los campos que van a settings/starpos_sync_state para un paso.
+ * Si el paso fallo NO se toca lastXOk: asi queda el timestamp de la ultima vez
+ * que de verdad funciono y la alerta de +2h puede dispararse.
+ */
+export function estadoPaso(paso: PasoSync, r: ResultadoPaso, ahora = new Date()): Record<string, unknown> {
+  const campos: Record<string, unknown> = {
+    [`last${paso}DurationMs`]: Math.max(0, Math.round(r.durationMs)),
+    [`last${paso}Error`]: r.ok ? null : (r.error || 'Error sin detalle'),
+  };
+  if (r.ok) campos[`last${paso}Ok`] = ahora.toISOString();
+  return campos;
+}
+
+/** Guarda el estado de un paso. Siempre con merge: los otros pasos no se pisan. */
+export async function guardarEstadoPaso(paso: PasoSync, r: ResultadoPaso): Promise<void> {
+  const adminDb = getAdminDb();
+  if (!adminDb) return;
+  try {
+    await adminDb.collection('settings').doc('starpos_sync_state').set(estadoPaso(paso, r), { merge: true });
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    logger.error({ paso, err: msg }, '[StarPOS] no se pudo guardar el estado del paso');
+  }
+}
+
 // Types for StarPOS API Entities
 export interface StarPOSTax {
   id: string;
@@ -736,14 +780,14 @@ export async function syncSalesAndDiscountStock(firestoreProducts: Product[]): P
 
         newProcessedTicketIds.push(ticket.id);
         batch.set(adminDb.collection('starpos_imported_sales').doc(ticket.id), { ...ticket, importedAt: new Date().toISOString() });
-        batch.set(adminDb.collection('settings').doc('starpos_sync_state'), { processedTicketIds: newProcessedTicketIds, lastSyncTime: new Date().toISOString() });
+        batch.set(adminDb.collection('settings').doc('starpos_sync_state'), { processedTicketIds: newProcessedTicketIds, lastSyncTime: new Date().toISOString() }, { merge: true });
 
         await batch.commit();
       } else {
         newProcessedTicketIds.push(ticket.id);
         await setDoc(doc(db, 'starpos_imported_sales', ticket.id), { ...ticket, importedAt: new Date().toISOString() });
         try {
-          await setDoc(stateRef, { processedTicketIds: newProcessedTicketIds, lastSyncTime: new Date().toISOString() });
+          await setDoc(stateRef, { processedTicketIds: newProcessedTicketIds, lastSyncTime: new Date().toISOString() }, { merge: true });
         } catch { /* se reintenta en la próxima corrida */ }
       }
 
@@ -762,9 +806,9 @@ export async function syncSalesAndDiscountStock(firestoreProducts: Product[]): P
 
     // Save final synchronized list
     if (adminDb) {
-      await adminDb.collection('settings').doc('starpos_sync_state').set({ processedTicketIds: newProcessedTicketIds, lastSyncTime: new Date().toISOString() });
+      await adminDb.collection('settings').doc('starpos_sync_state').set({ processedTicketIds: newProcessedTicketIds, lastSyncTime: new Date().toISOString() }, { merge: true });
     } else {
-      await setDoc(stateRef, { processedTicketIds: newProcessedTicketIds, lastSyncTime: new Date().toISOString() });
+      await setDoc(stateRef, { processedTicketIds: newProcessedTicketIds, lastSyncTime: new Date().toISOString() }, { merge: true });
     }
 
     result.success = true;

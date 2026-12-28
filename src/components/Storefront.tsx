@@ -20,6 +20,7 @@ import { notifyNewOffers } from '../utils/pushNotifications';
 import { CATS, HIDDEN_CATS, ALCOHOL_CATS, CAT_ABBR, CAT_BG, COMBOS, PROMOS_LIST, getFallbackStoreImage, isDeliveryAvailableNow, inferCategory } from '../data';
 import { DeliveryMapTracker } from './DeliveryMapTracker';
 import { Modal } from './Modal';
+import { evaluarAlertaSync, textoAlertaSync, type EstadoSyncPasos } from '../utils/estadoSync';
 import origenesLogo from '../assets/images/origenes_emblem_128.png';
 
 // WhatsApp del kiosco: +54 9 2901 60-2109.
@@ -55,7 +56,7 @@ interface StorefrontProps {
   loadMoreProducts?: () => void;
   productsStatus?: 'loading' | 'ready' | 'error' | 'loadingMore';
   deliveryCutoffHour?: number;
-  lastSyncSuccess?: string | null;
+  estadoSync?: EstadoSyncPasos | null;
 }
 
 /** Firestore Timestamp o cualquier valor que pueda representar una fecha */
@@ -194,7 +195,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
   loadMoreProducts,
   productsStatus,
   deliveryCutoffHour,
-  lastSyncSuccess
+  estadoSync
 }) => {
   // Combos que se muestran: los cargados desde el panel (Firestore) tienen
   // prioridad; si no hay ninguno, se usa la lista fija del codigo (COMBOS).
@@ -1544,16 +1545,16 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
         </div>
       )}
 
-      {/* Alerta admin: sync desactualizado */}
-      {isAdmin && lastSyncSuccess && (() => {
-        const hoursSince = (Date.now() - new Date(lastSyncSuccess).getTime()) / (1000 * 60 * 60);
-        if (hoursSince < 2) return null;
-        const h = Math.floor(hoursSince);
+      {/* Alerta admin: sync desactualizado. Mira lastStockOk (el paso de stock
+          es el que se cae) y ademas dice que paso fallo. */}
+      {isAdmin && (() => {
+        const alerta = evaluarAlertaSync(estadoSync);
+        if (!alerta) return null;
         return (
           <div className="bg-amber-500/90 text-white font-sans text-xs py-2 px-4 shadow-md font-bold flex items-center gap-2 relative z-50 shrink-0">
             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
             <p className="leading-tight text-[11px]">
-              Sync con StarPOS lleva {h}h sin funcionar. Los precios y stock pueden estar desactualizados. Verificá que la PC del kiosco y Tailscale estén encendidos.
+              {textoAlertaSync(alerta)}
             </p>
           </div>
         );
