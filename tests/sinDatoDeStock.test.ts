@@ -125,3 +125,68 @@ describe('planStockSync: ocultar los que no estan en CurrentStock', () => {
     expect(plan.sinBarcode).toHaveLength(1);
   });
 });
+
+describe('planStockSync: la cola de "Sin codigo de barras"', () => {
+  it('deja fuera a las copias de duplicados (ocultas y con stock manual)', () => {
+    const plan = planStockSync(
+      [{ id: '1784820666174', name: 'tasragui te de tilo', barcode: '', inStock: false, manualStockOverride: true }],
+      []
+    );
+    expect(plan.sinBarcode).toHaveLength(0);
+    // Igual se cuentan como no cruzados, solo no se muestran para codificar.
+    expect(plan.sinRegistroEnStarPOS).toBe(1);
+  });
+
+  it('deja fuera a los productos viejos de la semilla ya archivados', () => {
+    const plan = planStockSync(
+      [{ id: '1787233587397', name: 'CORONA', inStock: false, manualStockOverride: true }],
+      []
+    );
+    expect(plan.sinBarcode).toHaveLength(0);
+  });
+
+  it('sigue mostrando al que esta oculto pero SIN stock manual', () => {
+    // Se quedo sin stock solo: todavia hay que codificarlo.
+    const plan = planStockSync(
+      [{ id: '500', name: 'TIC TAC', inStock: false }],
+      []
+    );
+    expect(plan.sinBarcode).toHaveLength(1);
+  });
+
+  it('sigue mostrando al visible con stock manual: ese se vende y hay que codificarlo', () => {
+    const plan = planStockSync(
+      [{ id: '501', name: 'ALGO', inStock: true, manualStockOverride: true }],
+      []
+    );
+    expect(plan.sinBarcode).toHaveLength(1);
+    // Y el override lo exime de que lo oculten por no tener registro.
+    expect(plan.ocultarSinRegistro).toHaveLength(0);
+  });
+
+  it('y al visible comun y corriente, que es el caso habitual', () => {
+    const plan = planStockSync(
+      [{ id: '502', name: 'OTRO', inStock: true }],
+      []
+    );
+    expect(plan.sinBarcode).toHaveLength(1);
+  });
+});
+
+describe('planStockSync: documentos fantasma', () => {
+  it('no muestra los documentos con el nombre vacio: no hay nada que codificar', () => {
+    const plan = planStockSync([{ id: '33', name: '', inStock: false }], []);
+    expect(plan.sinBarcode).toHaveLength(0);
+    expect(plan.sinRegistroEnStarPOS).toBe(1);
+  });
+
+  it('tampoco los que tienen el nombre en blanco', () => {
+    const plan = planStockSync([{ id: '40', name: '   ', inStock: false }], []);
+    expect(plan.sinBarcode).toHaveLength(0);
+  });
+
+  it('pero uno con nombre si aparece aunque le falte todo lo demas', () => {
+    const plan = planStockSync([{ id: '41', name: 'COCA' }], []);
+    expect(plan.sinBarcode).toHaveLength(1);
+  });
+});

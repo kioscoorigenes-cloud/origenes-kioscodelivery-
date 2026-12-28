@@ -1198,7 +1198,17 @@ export function planStockSync(
       // No se pudo cruzar. Si además no tiene un código con forma usable, el
       // admin lo puede arreglar escaneándolo; si lo tiene, el problema es que
       // StarPOS no lo conoce y escanear no cambia nada.
-      if (!BARCODE_RE.test(porCampo) && !porId) {
+      // Los que el admin ya archivo a mano no son trabajo pendiente: son las
+      // copias de duplicados (ocultas y sin codigo a proposito) y los productos
+      // viejos de la semilla que no existen en StarPOS. Codificarlos no sirve
+      // de nada, asi que no ensucian la cola de "Sin codigo de barras" ni el
+      // Escaneo rapido. Si alguien los vuelve a mostrar, reaparecen solos.
+      const archivadoAMano = p.inStock !== true && p.manualStockOverride === true;
+      // Los documentos fantasma (nombre vacio) tampoco se pueden codificar: no
+      // hay producto que buscar en la gondola. Son 7 docs vacios que quedaron
+      // de una carga vieja; no se borran, pero no son trabajo pendiente.
+      const sinNombre = String(p.name || '').trim() === '';
+      if (!BARCODE_RE.test(porCampo) && !porId && !archivadoAMano && !sinNombre) {
         // Las claves opcionales se agregan solo si tienen valor: Firestore
         // rechaza el documento entero si alguna viene en undefined.
         const ficha: SinBarcode = {
