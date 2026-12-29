@@ -57,7 +57,13 @@ service cloud.firestore {
              (p.get('manualPriceOverride', false) is bool) &&
              (p.get('manualPriceOverrideAt', '') is string) &&
              (p.get('stockQty', 0) is number) &&
-             (p.get('keywords', '') is string) && p.get('keywords', '').size() <= 200;
+             (p.get('keywords', '') is string) && p.get('keywords', '').size() <= 200 &&
+             (p.get('sku', '') is string) &&
+             (p.get('taxId', 0) is number) &&
+             (p.get('taxPct', 0) is number) &&
+             // Codigos marcados como "No es este" en los duplicados de stock.
+             (p.get('duplicadosDescartados', []) is list) &&
+             p.get('duplicadosDescartados', []).size() <= 50;
     }
 
      // Whitelist of the only fields an order document may ever contain.

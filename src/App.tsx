@@ -74,7 +74,7 @@ const readLocalProducts = (): Product[] | null => {
 function sanitizeProductForWrite(p: Product | Record<string, any>) {  // CQ-02: narrowed from bare `any`
   const str = (v: unknown, max: number) => (typeof v === 'string' ? v : (v == null ? '' : String(v))).slice(0, max);
   const nameClean = str(p.name, 200);
-  const clean: Record<string, string | number | boolean | null> = {
+  const clean: Record<string, string | number | boolean | null | string[]> = {
     id: Number(p.id),
     name: nameClean,
     name_lower: nameClean.trim().toLowerCase(),
@@ -104,6 +104,22 @@ function sanitizeProductForWrite(p: Product | Record<string, any>) {  // CQ-02: 
   if (p.manualPriceOverride != null) clean.manualPriceOverride = Boolean(p.manualPriceOverride);
   if (p.manualPriceOverrideAt != null && typeof p.manualPriceOverrideAt === 'string')
     clean.manualPriceOverrideAt = p.manualPriceOverrideAt.slice(0, 30);
+  // Codigos de StarPOS que el admin marco como "No es este" en los duplicados.
+  // Los escribe el servidor; si no estuvieran aca, editar el producto o tocar
+  // el switch de stock los borraria y las sugerencias volverian a aparecer.
+  if (Array.isArray(p.duplicadosDescartados)) {
+    const codigos: string[] = [];
+    for (const x of p.duplicadosDescartados) {
+      if (typeof x !== 'string') continue;
+      const t = x.trim().slice(0, 20);
+      if (t && !codigos.includes(t)) codigos.push(t);
+      if (codigos.length >= 50) break;
+    }
+    if (codigos.length > 0) clean.duplicadosDescartados = codigos;
+  }
+  if (typeof p.sku === 'string' && p.sku.trim() !== '') clean.sku = p.sku.trim().slice(0, 50);
+  if (typeof p.taxId === 'number' && Number.isFinite(p.taxId)) clean.taxId = p.taxId;
+  if (typeof p.taxPct === 'number' && Number.isFinite(p.taxPct)) clean.taxPct = p.taxPct;
   return clean;
 }
 

@@ -32,6 +32,8 @@ export interface Product {
   manualPriceOverride?: boolean;
   /** Timestamp ISO del último cambio manual de precio */
   manualPriceOverrideAt?: string;
+  /** Códigos de StarPOS descartados a mano como posibles duplicados */
+  duplicadosDescartados?: string[];
 }
 
 export interface OrderItem {
