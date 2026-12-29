@@ -859,6 +859,11 @@ export interface DuplicadoStarPOS {
   barcode: string;
   /** Unidades que tiene este otro código, siempre positivas. */
   units: number;
+  /**
+   * El admin apretó "No es este": no es el mismo producto. Queda en la lista
+   * pero escondido detrás de "Ver descartadas", para poder deshacerlo.
+   */
+  descartado?: boolean;
 }
 
 export interface StockNegative {
@@ -871,6 +876,8 @@ export interface StockNegative {
   image?: string;
   /** Artículos de StarPOS con nombre parecido y stock positivo. */
   duplicados?: DuplicadoStarPOS[];
+  /** Códigos que el admin ya descartó como duplicado de este producto. */
+  duplicadosDescartados?: string[];
 }
 
 /**
@@ -1068,12 +1075,26 @@ type ProductoParaStock = {
   stockQty?: unknown;
   inStock?: unknown;
   manualStockOverride?: unknown;
+  /** Códigos que el admin ya descartó como duplicado de este producto. */
+  duplicadosDescartados?: unknown;
   // Solo para la ficha de los que quedan sin código: no intervienen en el plan.
   image?: unknown;
   cat?: unknown;
   brand?: unknown;
   desc?: unknown;
 };
+
+/** Lee duplicadosDescartados de un producto, tolerando basura en el campo. */
+export function descartesDe(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  const out: string[] = [];
+  for (const x of v) {
+    if (typeof x !== 'string') continue;
+    const t = x.trim();
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
 
 /** Recorta un texto para que la lista de revisión no se acerque al límite de 1 MB. */
 function recorte(v: unknown, max: number): string | undefined {
@@ -1166,6 +1187,8 @@ export function planStockSync(
         const neg: StockNegative = { id: p.id, name, barcode: codigoMostrado, units: porIdDoc.units };
         const img = recorte(p.image, 300);
         if (img) neg.image = img;
+        const descId = descartesDe(p.duplicadosDescartados);
+        if (descId.length > 0) neg.duplicadosDescartados = descId;
         plan.negativos.push(neg);
         if (ocultarNegativos && p.inStock === true && p.manualStockOverride !== true) {
           plan.ocultarNegativos.push({ id: p.id, name, barcode: codigoMostrado, units: porIdDoc.units });
@@ -1254,6 +1277,8 @@ export function planStockSync(
       const neg: StockNegative = { id: p.id, name, barcode, units };
       const img = recorte(p.image, 300);
       if (img) neg.image = img;
+      const desc = descartesDe(p.duplicadosDescartados);
+      if (desc.length > 0) neg.duplicadosDescartados = desc;
       plan.negativos.push(neg);
       if (ocultarNegativos && p.inStock === true && p.manualStockOverride !== true) {
         plan.ocultarNegativos.push({ id: p.id, name, barcode, units });
@@ -1452,8 +1477,12 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
       // así que no cuesta una llamada más.
       let conDuplicados = 0;
       for (const n of negativosRecortados) {
-        const d = buscarDuplicadosStock(n.name, rows, n.barcode);
-        if (d.length > 0) { n.duplicados = d; conDuplicados++; }
+        const d = buscarDuplicadosStock(n.name, rows, n.barcode, 5, n.duplicadosDescartados || []);
+        if (d.length > 0) {
+          n.duplicados = d;
+          // Solo cuenta como "tiene candidato" si queda alguno sin descartar.
+          if (d.some(x => !x.descartado)) conDuplicados++;
+        }
       }
       if (negativosRecortados.length > 0) {
         result.logs.push(
@@ -1623,7 +1652,8 @@ export function buscarDuplicadosStock(
   nombre: string,
   rows: StarPOSStockRow[],
   excluirBarcode: string,
-  tope = 5
+  tope = 5,
+  descartados: string[] = []
 ): DuplicadoStarPOS[] {
   const clave = palabrasUtiles(nombre).slice(0, 2);
   if (clave.length < 2) return [];
@@ -1648,13 +1678,24 @@ export function buscarDuplicadosStock(
     else porCodigo.set(code, { name: nombreSp, units });
   }
 
-  return [...porCodigo.entries()]
+  const yaDescartados = new Set(descartados.map(d => String(d || '').trim()).filter(Boolean));
+
+  const todos = [...porCodigo.entries()]
     .filter(([, v]) => v.units > 0)
     .map(([barcode, v]) => ({ name: v.name, barcode, units: v.units }))
     // Primero el que más stock tiene: es el que más probablemente recibió la
     // mercadería que se vendió por el código equivocado.
-    .sort((a, b) => b.units - a.units || a.name.localeCompare(b.name, 'es'))
-    .slice(0, tope);
+    .sort((a, b) => b.units - a.units || a.name.localeCompare(b.name, 'es'));
+
+  // Los descartados no ocupan lugar en el tope: si no, descartar uno bueno
+  // taparía al siguiente candidato. Van al final, marcados, para poder
+  // deshacer el descarte desde "Ver descartadas".
+  const vigentes = todos.filter(d => !yaDescartados.has(d.barcode)).slice(0, tope);
+  const descartadosEncontrados = todos
+    .filter(d => yaDescartados.has(d.barcode))
+    .map(d => ({ ...d, descartado: true }));
+
+  return [...vigentes, ...descartadosEncontrados];
 }
 
 /**

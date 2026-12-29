@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buscarDuplicadosStock, type StarPOSStockRow } from '../src/services/starpos';
+import { buscarDuplicadosStock, descartesDe, type StarPOSStockRow } from '../src/services/starpos';
 
 const row = (name: string, code: string, units: number, location = 'depo'): StarPOSStockRow => ({
   units,
@@ -123,5 +123,72 @@ describe('buscarDuplicadosStock', () => {
     const rows = [row('ANDES ORIGEN IPA', '7792798002726', 9)];
     const r = buscarDuplicadosStock('ANDES x de IPA', rows, 'z');
     expect(r.map(d => d.barcode)).toEqual(['7792798002726']);
+  });
+});
+
+describe('buscarDuplicadosStock con descartes', () => {
+  const rows = [
+    row('ANDES IPA 473CM', '7792798013944', -24),
+    row('ANDES ORIGEN IPA', '7792798002726', 9),
+    row('ANDES IPA LATA', '7792798002727', 20),
+    row('ANDES IPA BOTELLA', '7792798002728', 4),
+  ];
+
+  it('el descartado sale marcado y al final de la lista', () => {
+    const r = buscarDuplicadosStock('ANDES IPA 473CM', rows, '7792798013944', 5, ['7792798002726']);
+    expect(r.filter(d => !d.descartado).map(d => d.barcode)).toEqual([
+      '7792798002727',
+      '7792798002728',
+    ]);
+    expect(r.filter(d => d.descartado).map(d => d.barcode)).toEqual(['7792798002726']);
+  });
+
+  it('si se descartan todos no queda ningún candidato vigente', () => {
+    const r = buscarDuplicadosStock('ANDES IPA 473CM', rows, '7792798013944', 5, [
+      '7792798002726',
+      '7792798002727',
+      '7792798002728',
+    ]);
+    expect(r.filter(d => !d.descartado)).toEqual([]);
+    expect(r).toHaveLength(3);
+    expect(r.every(d => d.descartado === true)).toBe(true);
+  });
+
+  it('el descartado no consume lugar del tope', () => {
+    // Con tope 2 y el más vendido descartado, igual quedan 2 vigentes.
+    const r = buscarDuplicadosStock('ANDES IPA 473CM', rows, '7792798013944', 2, ['7792798002727']);
+    expect(r.filter(d => !d.descartado).map(d => d.barcode)).toEqual([
+      '7792798002726',
+      '7792798002728',
+    ]);
+  });
+
+  it('un código descartado que ya no está en StarPOS no rompe nada', () => {
+    const r = buscarDuplicadosStock('ANDES IPA 473CM', rows, '7792798013944', 5, ['9999999999999']);
+    expect(r.filter(d => d.descartado)).toEqual([]);
+    expect(r).toHaveLength(3);
+  });
+
+  it('sin descartes se comporta igual que antes', () => {
+    expect(buscarDuplicadosStock('ANDES IPA 473CM', rows, '7792798013944', 5, [])).toEqual(
+      buscarDuplicadosStock('ANDES IPA 473CM', rows, '7792798013944')
+    );
+  });
+});
+
+describe('descartesDe', () => {
+  it('limpia lo que no sirve y no repite', () => {
+    expect(descartesDe(['  111  ', '222', '111', '', '   ', 7, null, '333'])).toEqual([
+      '111',
+      '222',
+      '333',
+    ]);
+  });
+
+  it('devuelve una lista vacía para lo que no es una lista', () => {
+    expect(descartesDe(undefined)).toEqual([]);
+    expect(descartesDe(null)).toEqual([]);
+    expect(descartesDe('111')).toEqual([]);
+    expect(descartesDe({ a: 1 })).toEqual([]);
   });
 });

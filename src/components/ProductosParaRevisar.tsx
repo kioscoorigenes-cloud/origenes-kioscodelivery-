@@ -37,7 +37,7 @@ interface SinBarcode {
   desc?: string;
   candidatos?: Candidato[];
 }
-interface DuplicadoStock { name: string; barcode: string; units: number }
+interface DuplicadoStock { name: string; barcode: string; units: number; descartado?: boolean }
 interface StockNegativo {
   id?: string;
   name: string;
@@ -83,6 +83,39 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
   // qué es ese código en StarPOS y el operador confirma.
   const [porConfirmar, setPorConfirmar] = useState<{ p: SinBarcode; code: string } | null>(null);
   const [reemplazados, setReemplazados] = useState<Record<string, string>>({});
+  // Descartes aplicados en esta pantalla, para que la sugerencia desaparezca sin
+  // esperar a que vuelva el documento de revision. clave: "idProducto:codigo".
+  const [descartesLocales, setDescartesLocales] = useState<Record<string, boolean>>({});
+  const [viendoDescartadas, setViendoDescartadas] = useState<Record<string, boolean>>({});
+  const [descartando, setDescartando] = useState<string | null>(null);
+
+  /** "No es este": ese codigo de StarPOS no es el mismo producto. */
+  const descartarDuplicado = async (n: StockNegativo, barcode: string, deshacer = false) => {
+    if (!n.id) return;
+    const clave = `${n.id}:${barcode}`;
+    setDescartando(clave);
+    try {
+      const r = await authedFetch('/api/starpos/duplicados/descartar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: n.id, barcode, deshacer }),
+      });
+      const d = await r.json();
+      if (!d.success) {
+        onToast?.(d.error || 'No se pudo guardar el descarte.');
+        return;
+      }
+      setDescartesLocales(prev => ({ ...prev, [clave]: !deshacer }));
+      onToast?.(deshacer
+        ? `El código ${barcode} vuelve a aparecer como posible duplicado.`
+        : `Listo: ${barcode} no se va a sugerir más para "${n.name}".`);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      onToast?.(`No se pudo guardar el descarte: ${msg}`);
+    } finally {
+      setDescartando(null);
+    }
+  };
   // Productos con el precio bloqueado: son los que más urge codificar, porque el
   // código de barras es justamente lo que destraba su precio.
   const [prioritarios, setPrioritarios] = useState<Set<string>>(new Set());
@@ -417,7 +450,17 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
           <>
             <ul className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
               {negativosVisibles.map(n => {
-                const dups = n.duplicados ?? [];
+                const todosDups = n.duplicados ?? [];
+                // Un candidato esta descartado si lo dice el documento de revision
+                // o si se descarto recien en esta pantalla.
+                const estaDescartado = (d: DuplicadoStock) => {
+                  const clave = `${n.id || n.barcode}:${d.barcode}`;
+                  const local = descartesLocales[clave];
+                  return local === undefined ? d.descartado === true : local;
+                };
+                const dups = todosDups.filter(d => !estaDescartado(d));
+                const descartadas = todosDups.filter(estaDescartado);
+                const verDescartadas = viendoDescartadas[n.id || n.barcode] === true;
                 const yaReemplazado = n.id ? reemplazados[n.id] : undefined;
                 return (
                   <li key={n.barcode} className="p-2.5 space-y-2">
@@ -445,6 +488,14 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
                     {yaReemplazado && (
                       <p className="text-[10.5px] font-black text-emerald-700">
                         ✓ Ahora usa el código {yaReemplazado}
+                      </p>
+                    )}
+
+                    {/* Si no queda ningun candidato vigente, el producto sigue en la
+                        lista igual: el stock negativo hay que corregirlo en StarPOS. */}
+                    {!yaReemplazado && dups.length === 0 && (
+                      <p className="text-[10.5px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5 leading-relaxed">
+                        Sin duplicados: corregir la cantidad en StarPOS
                       </p>
                     )}
 
@@ -500,19 +551,78 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
                                     </div>
                                   </div>
                                 ) : (
-                                  <button
-                                    type="button"
-                                    disabled={!n.id || busyId === n.id}
-                                    onClick={() => setConfirmando(clave)}
-                                    className="w-full min-h-[40px] text-[10px] font-black rounded-lg bg-[#1E3A5F] text-white disabled:opacity-40"
-                                  >
-                                    {n.id ? 'Usar este código' : 'Esperando el próximo sync'}
-                                  </button>
+                                  <div className="grid grid-cols-2 gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={!n.id || busyId === n.id}
+                                      onClick={() => setConfirmando(clave)}
+                                      className="min-h-[40px] text-[10px] font-black rounded-lg bg-[#1E3A5F] text-white disabled:opacity-40"
+                                    >
+                                      {n.id ? 'Usar este código' : 'Esperando el próximo sync'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={!n.id || descartando === clave}
+                                      onClick={() => descartarDuplicado(n, d.barcode)}
+                                      title="Este código no es el mismo producto: no sugerirlo más"
+                                      className="min-h-[40px] text-[10px] font-black rounded-lg border-2 border-slate-300 text-slate-600 disabled:opacity-40"
+                                    >
+                                      {descartando === clave ? 'Guardando…' : 'No es este'}
+                                    </button>
+                                  </div>
                                 )}
                               </li>
                             );
                           })}
                         </ul>
+                      </div>
+                    )}
+
+                    {!yaReemplazado && descartadas.length > 0 && (
+                      <div className="border-t border-slate-100 pt-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setViendoDescartadas(prev => ({
+                            ...prev,
+                            [n.id || n.barcode]: !verDescartadas,
+                          }))}
+                          className="text-[9.5px] font-black text-slate-400 hover:text-slate-600 underline underline-offset-2"
+                        >
+                          {verDescartadas
+                            ? 'Ocultar descartadas'
+                            : `Ver descartadas (${descartadas.length})`}
+                        </button>
+
+                        {verDescartadas && (
+                          <ul className="mt-1.5 space-y-1">
+                            {descartadas.map(d => {
+                              const claveD = `${n.id || n.barcode}:${d.barcode}`;
+                              return (
+                                <li
+                                  key={d.barcode}
+                                  className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="text-[10px] font-bold text-slate-500 leading-tight break-words line-through">
+                                      {d.name}
+                                    </p>
+                                    <p className="text-[9px] font-semibold text-slate-400 tabular-nums">
+                                      {d.barcode} · {d.units} u.
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={!n.id || descartando === claveD}
+                                    onClick={() => descartarDuplicado(n, d.barcode, true)}
+                                    className="shrink-0 text-[9.5px] font-black text-[#1E3A5F] underline underline-offset-2 disabled:opacity-40"
+                                  >
+                                    {descartando === claveD ? 'Guardando…' : 'Volver a mostrar'}
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
                       </div>
                     )}
                   </li>

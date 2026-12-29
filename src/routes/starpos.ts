@@ -15,7 +15,8 @@ import {
   verificarCodigoGondola,
   planAsignacionGondola,
   assertCamposAsignacion,
-  guardarEstadoPaso
+  guardarEstadoPaso,
+  descartesDe
 } from "../services/starpos";
 import type { ArticuloCatalogo, StarPOSStockRow, ProductoAppVerificacion, PasoSync } from "../services/starpos";
 import { requireAdmin, getAdminFirestore } from "../services/serverAuth";
@@ -1065,6 +1066,79 @@ export function starposRoutes({ firestoreDb }: { firestoreDb: Firestore }): Rout
       await adminDb.collection("products").doc(id).update(cambios);
       actualizarCache(id, cambios);
       return res.json({ success: true, id, cambios });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(500).json({ success: false, error: msg });
+    }
+  });
+
+  // ==========================================
+  // DESCARTAR UN DUPLICADO SUGERIDO
+  // "No es este": el admin dice que ese codigo de StarPOS NO es el mismo
+  // producto. Se guarda en el producto (duplicadosDescartados) para que los
+  // syncs siguientes tampoco lo sugieran, y se marca en la lista de revision
+  // para que la sugerencia desaparezca ya, sin esperar al proximo sync.
+  // NO toca el stock ni ningun otro campo del producto.
+  // ==========================================
+  router.post("/duplicados/descartar", requireAdmin, async (req, res) => {
+    const id = String(req.body?.id || "").trim();
+    const barcode = String(req.body?.barcode || "").trim();
+    const deshacer = req.body?.deshacer === true;
+    if (!id || !barcode) {
+      return res.status(400).json({ success: false, error: "Falta el producto o el código." });
+    }
+
+    const adminDb = getAdminFirestore();
+    if (!adminDb) return res.status(503).json({ success: false, error: "Sin credenciales de servidor para escribir." });
+
+    try {
+      const ref = adminDb.collection("products").doc(id);
+      const snap = await ref.get();
+      if (!snap.exists) return res.status(404).json({ success: false, error: "El producto no existe." });
+
+      const actuales = descartesDe((snap.data() as Record<string, unknown>)?.duplicadosDescartados);
+      const descartados = deshacer
+        ? actuales.filter(c => c !== barcode)
+        : (actuales.includes(barcode) ? actuales : [...actuales, barcode]);
+
+      // Un solo campo, y nada mas: el stock y el precio no se tocan.
+      const cambios = { duplicadosDescartados: descartados };
+      const extra = Object.keys(cambios).filter(k => k !== "duplicadosDescartados");
+      if (extra.length > 0) {
+        throw new Error(`ABORTADO: la escritura incluye campos no permitidos: ${extra.join(", ")}`);
+      }
+      await ref.update(cambios);
+
+      // Reflejarlo en la lista que lee el panel, asi no reaparece al recargar.
+      try {
+        const revRef = adminDb.collection("settings").doc("starpos_revision");
+        const revSnap = await revRef.get();
+        const rev = (revSnap.data() || {}) as { negativos?: Record<string, unknown>[] };
+        if (Array.isArray(rev.negativos)) {
+          let tocado = false;
+          for (const n of rev.negativos) {
+            if (String(n?.id || "") !== id) continue;
+            const dups = n.duplicados;
+            if (!Array.isArray(dups)) continue;
+            for (const d of dups as Record<string, unknown>[]) {
+              if (String(d?.barcode || "") !== barcode) continue;
+              if (deshacer) delete d.descartado;
+              else d.descartado = true;
+              tocado = true;
+            }
+            if (tocado) {
+              n.duplicadosDescartados = descartados;
+            }
+          }
+          if (tocado) await revRef.set({ negativos: rev.negativos }, { merge: true });
+        }
+      } catch (e: unknown) {
+        // Que falle el reflejo no invalida el descarte: el sync lo va a aplicar.
+        const msg = e instanceof Error ? e.message : String(e);
+        logger.warn({ id, barcode, err: msg }, "[StarPOS] no se pudo marcar el descarte en starpos_revision");
+      }
+
+      return res.json({ success: true, id, barcode, deshecho: deshacer, descartados });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       return res.status(500).json({ success: false, error: msg });
