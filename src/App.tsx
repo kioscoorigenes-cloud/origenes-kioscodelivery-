@@ -10,6 +10,7 @@ import { requestNotificationPermission, notifyNewOrder, notifyOrderStatusChange 
 import { orderStatusLabel } from './utils/orderStatus';
 import { authedFetch } from './utils/authedFetch';
 import type { EstadoSyncPasos } from './utils/estadoSync';
+import { leerConfigEnvio, CONFIG_ENVIO_DEFAULT, type ConfigEnvio } from './utils/envio';
 import { collection, onSnapshot, doc, setDoc, deleteDoc, addDoc } from 'firebase/firestore';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { db, auth, handleFirestoreError, OperationType } from './firebase';
@@ -256,6 +257,8 @@ export default function App() {
   const [newOrderToast, setNewOrderToast] = useState<Order | null>(null);
 
   const [deliveryZones, setDeliveryZones] = useState<DeliveryZone[]>([]);
+  // Taximetro del envio: vive en el mismo settings/delivery que la hora de corte.
+  const [configEnvio, setConfigEnvio] = useState<ConfigEnvio>(CONFIG_ENVIO_DEFAULT);
   const [combos, setCombos] = useState<Combo[]>([]);
   const [deliveryCutoffHour, setDeliveryCutoffHour] = useState<number>(21);
   const [estadoSync, setEstadoSync] = useState<EstadoSyncPasos | null>(null);
@@ -589,14 +592,19 @@ export default function App() {
         if (typeof data.deliveryCutoffHour === 'number') {
           setDeliveryCutoffHour(data.deliveryCutoffHour);
         }
+        setConfigEnvio(leerConfigEnvio(data));
       } else {
         const isAdminUser = isAdminRef.current;
         if (isAdminUser) {
-          setDoc(doc(db, 'settings', 'delivery'), { deliveryCutoffHour: 21 }).catch(e => {
+          setDoc(doc(db, 'settings', 'delivery'), {
+            deliveryCutoffHour: 21,
+            ...CONFIG_ENVIO_DEFAULT,
+          }).catch(e => {
             console.error("Error seeding settings:", e);
           });
         }
         setDeliveryCutoffHour(21);
+        setConfigEnvio(CONFIG_ENVIO_DEFAULT);
       }
     }, (error) => {
       console.warn("Settings check read restriction: ", error.message);
@@ -1081,6 +1089,7 @@ export default function App() {
             signInError={signInError}
             onSignOut={handleSignOut}
             deliveryZones={deliveryZones}
+            configEnvio={configEnvio}
             combos={combos}
             isAdmin={isAdmin}
             onDbCategoryChange={setDbCategory}
@@ -1116,6 +1125,7 @@ export default function App() {
             onDeleteBanner={handleDeleteBanner}
             onSyncStockWithExternalFacturador={handleSyncStockWithExternalFacturador}
             deliveryZones={deliveryZones}
+            configEnvio={configEnvio}
             combos={combos}
             isAdmin={isAdmin}
             isSuperAdmin={isSuperAdmin}

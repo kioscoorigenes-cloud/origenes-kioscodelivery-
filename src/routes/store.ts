@@ -3,14 +3,6 @@ import { Router } from "express";
 import rateLimit from "express-rate-limit";
 import { getAdminFirestore } from "../services/serverAuth";
 
-const freeShippingLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  limit: 60,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: { available: false }
-});
-
 // Rate limiter para endpoints cron/admin — máximo 5 requests por minuto por IP
 const cronLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -23,38 +15,9 @@ const cronLimiter = rateLimit({
 export function storeRoutes(): Router {
   const router = Router();
 
-  // Envio gratis para el PRIMER pedido del dia de TODA la tienda.
-  // Se resuelve en el servidor con el Admin SDK: el cliente no puede leer
-  // /orders (las reglas lo prohiben) y hacerlo por dispositivo se reseteaba
-  // borrando datos o cambiando de telefono.
-  // Publica: la consulta la necesita cualquier comprador. Limitada por IP
-  // porque cada llamada es una lectura de Firestore.
-  router.get("/free-shipping-status", freeShippingLimiter, async (_req, res) => {
-    try {
-      const adminDb = getAdminFirestore();
-      if (!adminDb) return res.json({ available: false });
-
-      // Día calendario de Argentina usando IANA timezone (DATA-01: no hardcodear UTC-3).
-      const arFormatter = new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'America/Argentina/Buenos_Aires',
-        year: 'numeric', month: '2-digit', day: '2-digit',
-      });
-      const todayAR = arFormatter.format(new Date()); // "YYYY-MM-DD"
-      const startIso = new Date(todayAR + "T00:00:00-03:00").toISOString();
-
-      const snap = await adminDb
-        .collection("orders")
-        .where("timestamp", ">=", startIso)
-        .limit(1)
-        .get();
-
-      return res.json({ available: snap.empty });
-    } catch (e: any) {
-      console.warn("[FreeShipping] no se pudo consultar:", e.message);
-      // ERR-03: distinguir "no hay envío gratis" de "error al consultar"
-      return res.json({ available: false, error: true });
-    }
-  });
+  // El envio gratis por "primer pedido del dia" se reemplazo por el descuento
+  // del taximetro (settings/delivery.descuentoEnvioPct). Los cupones de envio
+  // gratis siguen funcionando: los resuelve el front contra /coupons.
 
   // Endpoint temporal protegido para exportar productos de Firestore.
   // Uso: GET /api/store/export-products?limit=100&startAfter=docId  (header: x-cron-token)

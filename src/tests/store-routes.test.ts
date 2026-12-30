@@ -25,10 +25,11 @@ describe('Store Routes — seguridad', () => {
     delete process.env.CRON_SECRET_TOKEN;
   });
 
-  it('GET /api/store/free-shipping-status devuelve available:false sin Firebase', async () => {
+  it('GET /api/store/free-shipping-status ya no existe', async () => {
+    // La promo del primer pedido del dia se reemplazo por el descuento del
+    // taximetro, que se calcula en el front con settings/delivery.
     const res = await request(app).get('/api/store/free-shipping-status');
-    expect(res.status).toBe(200);
-    expect(res.body).toHaveProperty('available', false);
+    expect(res.status).toBe(404);
   });
 
   it('GET /api/store/export-products rechaza sin token', async () => {

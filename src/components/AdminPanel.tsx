@@ -25,6 +25,7 @@ import { PriceFlaggedReview } from './PriceFlaggedReview';
 import { ProductosParaRevisar } from './ProductosParaRevisar';
 import { VerificarGondola } from './VerificarGondola';
 import { ConfigStarPOS } from './ConfigStarPOS';
+import { CONFIG_ENVIO_DEFAULT, type ConfigEnvio } from '../utils/envio';
 import origenesLogo from '../assets/images/origenes_emblem_128.png';
 
 interface TemplateProduct {
@@ -113,6 +114,7 @@ interface AdminPanelProps {
   onDeleteBanner?: (bannerId: string) => void;
   onSyncStockWithExternalFacturador?: () => Promise<{ success: boolean; message: string; count: number }>;
   deliveryZones?: DeliveryZone[];
+  configEnvio?: ConfigEnvio;
   combos?: Combo[];
   isAdmin?: boolean;
   isSuperAdmin?: boolean;
@@ -145,6 +147,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onDeleteBanner,
   onSyncStockWithExternalFacturador,
   deliveryZones = [],
+  configEnvio = CONFIG_ENVIO_DEFAULT,
   combos = [],
   isAdmin,
   isSuperAdmin,

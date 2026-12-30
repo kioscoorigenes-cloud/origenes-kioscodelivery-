@@ -21,6 +21,7 @@ import { CATS, HIDDEN_CATS, ALCOHOL_CATS, CAT_ABBR, CAT_BG, COMBOS, PROMOS_LIST,
 import { DeliveryMapTracker } from './DeliveryMapTracker';
 import { Modal } from './Modal';
 import { evaluarAlertaSync, textoAlertaSync, type EstadoSyncPasos } from '../utils/estadoSync';
+import { calcularEnvio, textoDesgloseEnvio, CONFIG_ENVIO_DEFAULT, type ConfigEnvio } from '../utils/envio';
 import origenesLogo from '../assets/images/origenes_emblem_128.png';
 
 // WhatsApp del kiosco: +54 9 2901 60-2109.
@@ -56,6 +57,7 @@ interface StorefrontProps {
   loadMoreProducts?: () => void;
   productsStatus?: 'loading' | 'ready' | 'error' | 'loadingMore';
   deliveryCutoffHour?: number;
+  configEnvio?: ConfigEnvio;
   estadoSync?: EstadoSyncPasos | null;
 }
 
@@ -151,6 +153,21 @@ const TRANSFER_ENABLED = TRANSFER_ALIAS.trim() !== '' && TRANSFER_TITULAR.trim()
 
 const ENVIO_MINIMO = 3000; // pesos mínimos para realizar un envío
 
+/**
+ * Km de cada zona de Ushuaia, por si todavía no se cargó delivery_zones.
+ * Son los mismos valores con los que se siembra la colección.
+ */
+const KM_ZONA_FALLBACK: Record<string, number> = {
+  'Centro': 1,
+  'Rio Pipo': 3,
+  'La Cantera': 3,
+  'Solidaridad/640 Viviendas': 4,
+  'Kaiken': 5,
+  'Las Raices': 6,
+  'Andorra': 7,
+  'zona norte alta': 8,
+};
+
 // Horarios de atención del kiosco
 const STORE_HOURS = [
   { open: 10, close: 24 },  // Todos los días: 10:00 - 00:00
@@ -195,6 +212,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
   loadMoreProducts,
   productsStatus,
   deliveryCutoffHour,
+  configEnvio = CONFIG_ENVIO_DEFAULT,
   estadoSync
 }) => {
   // Combos que se muestran: los cargados desde el panel (Firestore) tienen
@@ -1207,10 +1225,6 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
     }
   }, [phoneUserObj, currentUser]);
 
-  // Shipping dynamic pricing (Zone integrated)
-  const [dynamicShippingCost, setDynamicShippingCost] = useState<number>(5000);
-  const [deliveryDistance, setDeliveryDistance] = useState<string>('');
-  const [deliveryDuration, setDeliveryDuration] = useState<string>('');
   
   const [deliverySchedule, setDeliverySchedule] = useState<{ available: boolean; currentHourText: string; nextSlotText: string } | null>(null);
 
@@ -1246,25 +1260,25 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
     return { subtotal: sub, totalItems: items };
   }, [cart, products]);
 
-  // El "primer pedido del dia" es el primero de TODA la tienda y lo resuelve el
-  // backend: el cliente ya no puede leer /orders, y calcularlo con el historial
-  // local se reseteaba borrando datos o cambiando de dispositivo.
-  const [storeFreeShippingAvailable, setStoreFreeShippingAvailable] = useState<boolean>(false);
+  // Km de la zona elegida. La app no mide la distancia real hasta la casa del
+  // cliente (no hay Distance Matrix ni geocoding): el taximetro corre sobre los
+  // km que tiene cargada cada zona en delivery_zones.
+  const zonaKm = useMemo(() => {
+    const z = (deliveryZones || []).find(x => x.name === selectedZoneLabel);
+    if (z && Number.isFinite(z.km)) return z.km;
+    return KM_ZONA_FALLBACK[selectedZoneLabel] ?? 1;
+  }, [deliveryZones, selectedZoneLabel]);
 
-  useEffect(() => {
-    let active = true;
-    fetch('/api/store/free-shipping-status')
-      .then(r => (r.ok ? r.json() : { available: false }))
-      .then(data => { if (active) setStoreFreeShippingAvailable(!!data.available); })
-      .catch(() => { if (active) setStoreFreeShippingAvailable(false); });
-    return () => { active = false; };
-    // Se revalida despues de cada pedido: si este cliente se llevo el beneficio,
-    // no puede volver a aplicarlo en la misma sesion.
-  }, [lastPlacedOrder]);
+  const cuponEnvioGratis = !!appliedCoupon && appliedCoupon.type === 'shipping_free';
 
-  const isFirstOrderOfDayFreeShipping = storeFreeShippingAvailable && subtotal >= 20000;
-  const isFreeShipping = (appliedCoupon && appliedCoupon.type === 'shipping_free') || isFirstOrderOfDayFreeShipping;
-  const shippingCost = isFreeShipping ? 0 : (deliveryMode === 'envio' ? dynamicShippingCost : 0);
+  // Taximetro: base + cada tramo empezado, menos el descuento por compra grande.
+  const envio = useMemo(
+    () => calcularEnvio(zonaKm, subtotal, configEnvio, { cuponEnvioGratis }),
+    [zonaKm, subtotal, configEnvio, cuponEnvioGratis]
+  );
+
+  const isFreeShipping = cuponEnvioGratis;
+  const shippingCost = deliveryMode === 'envio' ? envio.total : 0;
 
   const hasCouponDiscount = !!appliedCoupon && appliedCoupon.type === 'discount';
 
@@ -1415,12 +1429,15 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
         waMsg += `*Cupón Descuento (${appliedCoupon.code}):* ${appliedCoupon.type === 'discount' ? '-' + fmt(couponDiscountAmount) + ' (' + Math.round(appliedCoupon.value * 100) + '%)' : 'Envío Gratis'}\n`;
       }
       if (deliveryMode === 'envio') {
-        // shippingCost, no dynamicShippingCost: con envio gratis el mensaje
-        // mostraba la tarifa completa y no cuadraba con el total.
+        // shippingCost, no envio.bruto: con envio gratis el mensaje mostraba la
+        // tarifa completa y no cuadraba con el total.
         const envioTxt = shippingCost > 0
-          ? `${fmt(shippingCost)}${deliveryDistance ? ' (Distancia: ' + deliveryDistance + ' / ' + deliveryDuration + ')' : ''}`
+          ? `${fmt(shippingCost)} (${textoDesgloseEnvio(envio)})`
           : 'Gratis';
         waMsg += `*Envío:* ${envioTxt}\n`;
+        if (envio.descuento > 0) {
+          waMsg += `*Descuento envío ${envio.descuentoPct}%:* -${fmt(envio.descuento)}\n`;
+        }
       } else {
         waMsg += `*Envío:* Gratis (Retiro)\n`;
       }
@@ -2852,15 +2869,20 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                     {deliveryMode === 'envio' ? (
                       <div className="flex flex-col gap-1">
                         <div className="flex justify-between text-[#E8A838] text-xs font-bold uppercase tracking-wider">
-                          <span>Costo de Envío {deliveryDistance ? `(${deliveryDistance})` : "(Zonal)"}</span>
+                          <span>Costo de Envío ({selectedZoneLabel})</span>
                           {isFreeShipping ? (
                             <span className="font-mono text-emerald-400">Gratis</span>
                           ) : (
-                            <span className="font-mono">{fmt(dynamicShippingCost)}</span>
+                            <span className="font-mono">{fmt(envio.bruto)}</span>
                           )}
                         </div>
-                        {isFirstOrderOfDayFreeShipping && !(appliedCoupon && appliedCoupon.type === 'shipping_free') && (
-                          <p className="text-[10px] text-emerald-400 font-bold italic">🎉 ¡Envío gratis por ser el primer pedido del día! (mín. $20.000)</p>
+                        {/* Desglose del taximetro: que parte es la base y que parte los metros. */}
+                        <p className="text-[10px] text-[#AAAA9F] font-semibold">{textoDesgloseEnvio(envio)}</p>
+                        {!isFreeShipping && envio.descuento > 0 && (
+                          <div className="flex justify-between text-emerald-400 text-xs font-bold uppercase tracking-wider">
+                            <span>Descuento envío {envio.descuentoPct}%</span>
+                            <span className="font-mono">-{fmt(envio.descuento)}</span>
+                          </div>
                         )}
                       </div>
                     ) : (
@@ -3819,7 +3841,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                       {deliveryMode === 'envio' && (
                         <div className="flex items-center justify-between text-[#8B8B80]">
                           <span>Costo de envío:</span>
-                          <span>{isFreeShipping ? 'Gratis' : fmt(dynamicShippingCost)}</span>
+                          <span>{isFreeShipping ? 'Gratis' : fmt(shippingCost)}</span>
                         </div>
                       )}
                       {hasQRDiscount && (
@@ -3934,27 +3956,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                         <select
                           id="select-delivery-zone"
                           value={selectedZoneLabel}
-                          onChange={(e) => {
-                            const zoneLabel = e.target.value;
-                            setSelectedZoneLabel(zoneLabel);
-                            const matchedZone = (deliveryZones || []).find(z => z.name === zoneLabel);
-                            if (matchedZone) {
-                              setDynamicShippingCost(matchedZone.price);
-                            } else {
-                              // Hardcoded fallback logic for Ushuaia preloads in case list is empty
-                              const fallbackPrices: Record<string, number> = {
-                                'Centro': 5000,
-                                'Rio Pipo': 7000,
-                                'La Cantera': 7000,
-                                'Solidaridad/640 Viviendas': 8000,
-                                'Kaiken': 9000,
-                                'Las Raices': 10000,
-                                'Andorra': 11000,
-                                'zona norte alta': 12000
-                              };
-                              setDynamicShippingCost(fallbackPrices[zoneLabel] || 5000);
-                            }
-                          }}
+                          onChange={(e) => setSelectedZoneLabel(e.target.value)}
                           className="w-full px-3 py-2.5 bg-white border border-[#E8E8E0] rounded-xl focus:ring-2 focus:ring-[#1E3A5F] outline-none text-xs text-[#1A1A1A] font-bold transition-all shadow-2xs"
                         >
                           {(deliveryZones && deliveryZones.length > 0) ? (
@@ -4046,7 +4048,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
 
                     <div className="bg-[#1E3A5F]/5 border border-[#1E3A5F]/15 text-[10.5px] text-[#1E3A5F] p-3 rounded-xl font-bold flex justify-between items-center mt-3">
                       <span>Costo de Envío:</span>
-                      <span className="font-extrabold text-[#1E3A5F] font-mono text-xs">{isFreeShipping ? 'Gratis' : fmt(dynamicShippingCost)}</span>
+                      <span className="font-extrabold text-[#1E3A5F] font-mono text-xs">{isFreeShipping ? 'Gratis' : fmt(shippingCost)}</span>
                     </div>
                   </div>
                 ) : (
