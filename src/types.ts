@@ -77,6 +77,15 @@ export interface Order {
   scheduledDate?: string;
   /** Efectivo: con cuánto avisó que abona, para preparar el vuelto. */
   cashAmount?: number;
+  /** Envío antes del descuento por compra grande (base + metros del taxímetro). */
+  shippingBruto?: number;
+  /** Historial de ediciones del pedido hechas desde el panel. */
+  modificaciones?: {
+    fecha: string;
+    admin: string;
+    totalAnterior: number;
+    totalNuevo: number;
+  }[];
 }
 
 export interface Category {

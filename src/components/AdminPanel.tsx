@@ -8,7 +8,7 @@ import {
   Filter, Play, Sparkles, HelpCircle,
     Mail, Eye, EyeOff, ShieldCheck
 } from 'lucide-react';
-import { Product, Order, Category, PromoBanner, BillingConfig, DeliveryZone, Combo, AdminRecord, AdminInvite, ImportedSale, ImportedTicketLine, AppUser } from '../types';
+import { Product, Order, OrderItem, Category, PromoBanner, BillingConfig, DeliveryZone, Combo, AdminRecord, AdminInvite, ImportedSale, ImportedTicketLine, AppUser } from '../types';
 import { db } from '../firebase';
 import { compressImageForUpload, uploadToSupabase, withTimeout } from '../utils/imageUpload';
 import { doc, getDoc, setDoc, collection, onSnapshot, deleteDoc, query, where, orderBy, limit, getDocs } from 'firebase/firestore';
@@ -26,6 +26,9 @@ import { ProductosParaRevisar } from './ProductosParaRevisar';
 import { VerificarGondola } from './VerificarGondola';
 import { ConfigStarPOS } from './ConfigStarPOS';
 import { CONFIG_ENVIO_DEFAULT, type ConfigEnvio } from '../utils/envio';
+import { textoPagoAdmin, formaPagoDe, etiquetaGuardada, type FormaPago } from '../utils/pago';
+import { linkLlamar, linkWhatsappPedido } from '../utils/contacto';
+import { sePuedeEditar, aplicarEdicion, recalcularTotales, textoModificado } from '../utils/pedidoEdicion';
 import origenesLogo from '../assets/images/origenes_emblem_128.png';
 
 interface TemplateProduct {
@@ -100,6 +103,7 @@ interface AdminPanelProps {
   // Se identifica por docId de Firestore: el numero de pedido (Order.id) se
   // calcula por dispositivo y se repite entre clientes.
   onUpdateOrderStatus: (docId: string, status: Order['status']) => void;
+  onUpdateOrder?: (docId: string, updated: Order) => void;
   onBulkImportProducts: (products: Product[]) => void;
   goBackToStore: () => void;
   newOrderToast: Order | null;
@@ -133,6 +137,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onAddProduct,
   onDeleteProduct,
   onUpdateOrderStatus,
+  onUpdateOrder,
   onBulkImportProducts,
   goBackToStore,
   newOrderToast,
@@ -238,6 +243,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [showingAddForm, setShowingAddForm] = useState<boolean>(false);
   const [showHelpGuide, setShowHelpGuide] = useState<boolean>(false);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  // Edicion del pedido: items en borrador hasta que el admin confirma.
+  const [editandoPedido, setEditandoPedido] = useState<boolean>(false);
+  const [itemsBorrador, setItemsBorrador] = useState<OrderItem[]>([]);
+  const [buscarArticulo, setBuscarArticulo] = useState<string>('');
+  /** id del item que se esta reemplazando, o 'nuevo' si se esta agregando. */
+  const [reemplazando, setReemplazando] = useState<number | 'nuevo' | null>(null);
+  const [guardandoPedido, setGuardandoPedido] = useState<boolean>(false);
 
   // Form states for adding/editing product
   const [formName, setFormName] = useState<string>('');
@@ -1194,6 +1206,107 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       outOfStockCount: outOfStockProducts
     };
   }, [orders, products]);
+
+  // ── Edición del pedido desde el panel ────────────────────────────────────
+  // Los artículos se tocan en un borrador y recién al confirmar se recalcula
+  // todo y se escribe. Así una cantidad a medio escribir no deja el total mal.
+
+  const abrirEdicionPedido = () => {
+    if (!selectedOrder) return;
+    setItemsBorrador(selectedOrder.items.map(it => ({ ...it })));
+    setBuscarArticulo('');
+    setReemplazando(null);
+    setEditandoPedido(true);
+  };
+
+  const cancelarEdicionPedido = () => {
+    setEditandoPedido(false);
+    setItemsBorrador([]);
+    setBuscarArticulo('');
+    setReemplazando(null);
+  };
+
+  const cambiarCantidad = (idx: number, delta: number) => {
+    setItemsBorrador(prev => prev.map((it, i) =>
+      i === idx ? { ...it, qty: Math.max(0, it.qty + delta) } : it
+    ));
+  };
+
+  const quitarArticulo = (idx: number) => {
+    setItemsBorrador(prev => prev.filter((_, i) => i !== idx));
+    setReemplazando(null);
+  };
+
+  /** Pone un producto del catálogo: reemplaza el que se estaba editando o lo agrega. */
+  const ponerArticulo = (p: Product) => {
+    const nuevo: OrderItem = { id: p.id, name: p.name, qty: 1, price: Math.round(p.price) };
+    setItemsBorrador(prev => {
+      if (reemplazando === null || reemplazando === 'nuevo') {
+        const yaEsta = prev.findIndex(it => it.id === p.id);
+        // Si ya está en el pedido, sube la cantidad en vez de duplicar el renglón.
+        if (yaEsta >= 0) {
+          return prev.map((it, i) => (i === yaEsta ? { ...it, qty: it.qty + 1 } : it));
+        }
+        return [...prev, nuevo];
+      }
+      // Reemplazo: se conserva la cantidad que tenía el artículo saliente.
+      return prev.map(it => (it.id === reemplazando ? { ...nuevo, qty: it.qty } : it));
+    });
+    setReemplazando(null);
+    setBuscarArticulo('');
+  };
+
+  /** Catálogo filtrado para elegir un artículo. Sólo lo que está a la venta. */
+  const articulosDelCatalogo = useMemo(() => {
+    const q = buscarArticulo.trim().toLowerCase();
+    if (q.length < 2) return [];
+    return products
+      .filter(p => p.inStock && (p.name || '').toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [buscarArticulo, products]);
+
+  /** Totales del borrador, para que el admin vea el total antes de confirmar. */
+  const totalesBorrador = useMemo(() => {
+    if (!selectedOrder || !editandoPedido) return null;
+    const vivos = itemsBorrador.filter(it => it.qty > 0);
+    if (vivos.length === 0) return null;
+    return recalcularTotales(selectedOrder, vivos, configEnvio);
+  }, [selectedOrder, editandoPedido, itemsBorrador, configEnvio]);
+
+  const guardarEdicionPedido = async () => {
+    if (!selectedOrder?.docId || !onUpdateOrder) return;
+    setGuardandoPedido(true);
+    try {
+      const editado = aplicarEdicion(
+        selectedOrder,
+        itemsBorrador,
+        configEnvio,
+        currentUser?.email || 'admin'
+      );
+      onUpdateOrder(selectedOrder.docId, editado);
+      setSelectedOrder({ ...editado, docId: selectedOrder.docId });
+      cancelarEdicionPedido();
+      showToast(`Pedido #${selectedOrder.id} actualizado: ${fmt(editado.total)}`);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setCustomAlert({ title: 'No se pudo guardar el pedido', message: msg });
+    } finally {
+      setGuardandoPedido(false);
+    }
+  };
+
+  /** Cambiar la forma de pago desde el panel (al aceptar el pedido, por ejemplo). */
+  const cambiarFormaPago = (forma: FormaPago) => {
+    if (!selectedOrder?.docId || !onUpdateOrder) return;
+    const etiqueta = etiquetaGuardada(forma);
+    if (selectedOrder.paymentMethod === etiqueta) return;
+    const editado: Order = { ...selectedOrder, paymentMethod: etiqueta };
+    // Si pasa a posnet, el monto con el que iba a abonar en efectivo ya no aplica.
+    if (forma === 'tarjeta_posnet') delete editado.cashAmount;
+    onUpdateOrder(selectedOrder.docId, editado);
+    setSelectedOrder({ ...editado, docId: selectedOrder.docId });
+    showToast(forma === 'efectivo' ? 'Cobra en efectivo' : 'Hay que llevar el posnet');
+  };
 
   // Filtered orders list
   const getFilteredOrders = useMemo(() => {
@@ -2480,17 +2593,14 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                         </button>
                       </div>
                     )}
-                    <div className="flex gap-2 items-center text-[10px] mt-1 border-t border-slate-100/50 pt-1 flex-wrap">
-                      <span className="bg-slate-100 px-1.5 py-0.5 rounded text-slate-700 font-bold">
-                        💳 {o.paymentMethod || 'Efectivo'}
-                      </span>
-                      <span className={`px-1.5 py-0.5 rounded font-black border uppercase text-[9px] ${
-                        o.paymentStatus === 'aprobado'
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-100'
-                          : 'bg-blue-50 text-blue-700 border-blue-200'
-                      }`}>
-                        {o.paymentStatus === 'aprobado' ? 'PAGADO ONLINE' : 'COBRAR AL RECIBIR'}
-                      </span>
+                    {/* Como paga: es lo primero que mira el repartidor. */}
+                    <div className="mt-1 border-t border-slate-100/50 pt-1.5">
+                      <p className="text-[13px] font-black text-slate-900 leading-snug">
+                        {textoPagoAdmin(o.paymentMethod, o.total, o.cashAmount)}
+                      </p>
+                      {textoModificado(o) && (
+                        <p className="text-[10px] font-bold text-amber-700 mt-1">✏️ {textoModificado(o)}</p>
+                      )}
                     </div>
                   </div>
 
@@ -5017,7 +5127,7 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
           <Modal
             id="admin-order-modal-wrapper"
             className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4"
-            onClose={() => setSelectedOrder(null)}
+            onClose={() => { cancelarEdicionPedido(); setSelectedOrder(null); }}
             labelledBy="admin-order-modal-wrapper-title"
           >
             <motion.div 
@@ -5032,7 +5142,7 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                   <h3 id="admin-order-modal-wrapper-title" className="font-extrabold text-base">Orden de Compra #{selectedOrder.id}</h3>
                   <p className="text-[10px] text-slate-400">Arqueo y control de estatus de WhatsApp</p>
                 </div>
-                <button onClick={() => setSelectedOrder(null)} className="text-white hover:text-slate-300 text-sm font-bold">
+                <button onClick={() => { cancelarEdicionPedido(); setSelectedOrder(null); }} className="text-white hover:text-slate-300 text-sm font-bold">
                   ✕
                 </button>
               </div>
@@ -5060,20 +5170,79 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                       </button>
                     </div>
                   )}
-                  <div className="mt-2.5 pt-2 border-t border-slate-200 flex flex-col gap-1 text-[11px]">
-                    <p><b>Método de Pago:</b> <span className="bg-slate-200 text-slate-800 font-bold px-1.5 py-0.5 rounded text-[10px] inline-block">{selectedOrder.paymentMethod || 'Efectivo'}</span></p>
-                    <p className="flex items-center gap-1.5 mt-0.5">
-                      <b>Estado de Pago:</b> 
-                      {selectedOrder.paymentStatus === 'aprobado' ? (
-                        <span className="text-emerald-700 bg-emerald-50 px-1.5 py-0.5 border border-emerald-200 rounded text-[9.5px] font-black uppercase">
-                          Pago Confirmado (Online)
-                        </span>
-                      ) : (
-                        <span className="text-blue-800 bg-blue-50 px-1.5 py-0.5 border border-blue-200 rounded text-[9.5px] font-black uppercase">
-                          Cobro Pendiente al despachar
-                        </span>
-                      )}
+                  {/* Llamar y escribir al cliente por el pedido. */}
+                  <div className="grid grid-cols-2 gap-2 mt-2.5">
+                    {(() => {
+                      const tel = linkLlamar(selectedOrder.customerPhone);
+                      return (
+                        <a
+                          href={tel || undefined}
+                          onClick={e => { if (!tel) e.preventDefault(); }}
+                          aria-disabled={!tel}
+                          className={`min-h-[40px] flex items-center justify-center gap-1.5 rounded-lg text-[11px] font-black border transition-all ${
+                            tel
+                              ? 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700 active:scale-[0.98]'
+                              : 'bg-slate-50 border-slate-100 text-slate-300 cursor-not-allowed'
+                          }`}
+                        >
+                          📞 Llamar
+                        </a>
+                      );
+                    })()}
+                    {(() => {
+                      const wa = linkWhatsappPedido(
+                        selectedOrder.customerPhone, selectedOrder.customerName, selectedOrder.id
+                      );
+                      return (
+                        <a
+                          href={wa || undefined}
+                          target={wa ? '_blank' : undefined}
+                          rel="noreferrer"
+                          onClick={e => { if (!wa) e.preventDefault(); }}
+                          aria-disabled={!wa}
+                          title={wa ? 'Abrir WhatsApp con el saludo cargado' : 'El celular cargado no sirve para WhatsApp'}
+                          className={`min-h-[40px] flex items-center justify-center gap-1.5 rounded-lg text-[11px] font-black border transition-all ${
+                            wa
+                              ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-800 active:scale-[0.98]'
+                              : 'bg-slate-50 border-slate-100 text-slate-300 cursor-not-allowed'
+                          }`}
+                        >
+                          💬 WhatsApp
+                        </a>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Cómo paga: grande, y se puede cambiar al aceptar el pedido. */}
+                  <div className="mt-2.5 pt-2.5 border-t border-slate-200">
+                    <span className="text-[9.5px] font-black text-slate-400 uppercase tracking-widest block mb-1">Cómo paga</span>
+                    <p className="text-[15px] font-black text-slate-900 leading-snug">
+                      {textoPagoAdmin(selectedOrder.paymentMethod, selectedOrder.total, selectedOrder.cashAmount)}
                     </p>
+                    {onUpdateOrder && sePuedeEditar(selectedOrder.status) && (
+                      <div className="grid grid-cols-2 gap-1.5 mt-2">
+                        {(['efectivo', 'tarjeta_posnet'] as FormaPago[]).map(f => {
+                          const activa = formaPagoDe(selectedOrder.paymentMethod) === f;
+                          return (
+                            <button
+                              key={f}
+                              type="button"
+                              onClick={() => cambiarFormaPago(f)}
+                              className={`min-h-[36px] text-[10px] font-black rounded-lg border transition-all ${
+                                activa
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-500'
+                              }`}
+                            >
+                              {f === 'efectivo' ? '💵 Efectivo' : '💳 Posnet'}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-2.5 pt-2 border-t border-slate-200 flex flex-col gap-1 text-[11px]">
                     {selectedOrder.deliveryDay && (
                       <p className="mt-1">
                         <b>Programación:</b>{' '}
@@ -5089,7 +5258,189 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
 
                 {/* Products list detail */}
                 <div>
-                  <h4 className="text-[10.5px] font-extrabold text-slate-400 uppercase tracking-widest mb-1.5">Artículos del pedido</h4>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <h4 className="text-[10.5px] font-extrabold text-slate-400 uppercase tracking-widest">Artículos del pedido</h4>
+                    {onUpdateOrder && sePuedeEditar(selectedOrder.status) && !editandoPedido && (
+                      <button
+                        type="button"
+                        onClick={abrirEdicionPedido}
+                        className="text-[10px] font-black text-blue-600 hover:underline cursor-pointer"
+                      >
+                        ✏️ Editar pedido
+                      </button>
+                    )}
+                  </div>
+
+                  {textoModificado(selectedOrder) && !editandoPedido && (
+                    <p className="text-[10.5px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5 mb-1.5">
+                      ✏️ {textoModificado(selectedOrder)}
+                    </p>
+                  )}
+
+                  {editandoPedido ? (
+                    /* ── Modo edición: cantidades, quitar, reemplazar y agregar ── */
+                    <div className="border-2 border-blue-200 rounded-xl overflow-hidden text-xs bg-blue-50/30">
+                      <div className="divide-y divide-slate-100">
+                        {itemsBorrador.map((it, idx) => (
+                          <div key={`${it.id}-${idx}`} className="p-2.5 bg-white">
+                            <div className="flex justify-between items-start gap-2">
+                              <div className="min-w-0">
+                                <span className="font-bold text-slate-800 break-words">{it.name}</span>
+                                <span className="text-[10px] text-slate-400 font-semibold block mt-0.5">
+                                  {fmt(it.price)} c/u
+                                </span>
+                              </div>
+                              <span className="font-black text-slate-900 shrink-0">{fmt(it.price * it.qty)}</span>
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-2">
+                              <button
+                                type="button"
+                                onClick={() => cambiarCantidad(idx, -1)}
+                                aria-label={`Quitar una unidad de ${it.name}`}
+                                className="w-9 h-9 rounded-lg border border-slate-200 bg-white text-slate-700 font-black hover:bg-slate-50 cursor-pointer"
+                              >
+                                −
+                              </button>
+                              <span className="w-9 text-center font-black text-slate-900 tabular-nums">{it.qty}</span>
+                              <button
+                                type="button"
+                                onClick={() => cambiarCantidad(idx, 1)}
+                                aria-label={`Agregar una unidad de ${it.name}`}
+                                className="w-9 h-9 rounded-lg border border-slate-200 bg-white text-slate-700 font-black hover:bg-slate-50 cursor-pointer"
+                              >
+                                +
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => { setReemplazando(it.id); setBuscarArticulo(''); }}
+                                className="ml-auto text-[10px] font-black text-blue-600 hover:underline cursor-pointer"
+                              >
+                                Reemplazar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => quitarArticulo(idx)}
+                                className="text-[10px] font-black text-rose-600 hover:underline cursor-pointer"
+                              >
+                                Quitar
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+
+                        {itemsBorrador.filter(it => it.qty > 0).length === 0 && (
+                          <p className="p-3 text-[11px] font-bold text-rose-700 bg-rose-50">
+                            El pedido quedó sin artículos. Agregá alguno o cancelá la edición: para anularlo usá el estado “Cancelado”.
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Buscador del catálogo: para reemplazar o agregar. */}
+                      <div className="p-2.5 bg-white border-t border-slate-100">
+                        {reemplazando === null ? (
+                          <button
+                            type="button"
+                            onClick={() => { setReemplazando('nuevo'); setBuscarArticulo(''); }}
+                            className="w-full min-h-[38px] text-[11px] font-black rounded-lg border border-dashed border-blue-300 text-blue-700 bg-blue-50/50 hover:bg-blue-50 cursor-pointer"
+                          >
+                            ➕ Agregar un artículo
+                          </button>
+                        ) : (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] font-black text-slate-500 uppercase tracking-wider">
+                                {reemplazando === 'nuevo' ? 'Agregar del catálogo' : 'Reemplazar por'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => { setReemplazando(null); setBuscarArticulo(''); }}
+                                className="text-[10px] font-black text-slate-400 hover:text-slate-600 cursor-pointer"
+                              >
+                                Cancelar
+                              </button>
+                            </div>
+                            <input
+                              type="text"
+                              value={buscarArticulo}
+                              onChange={e => setBuscarArticulo(e.target.value)}
+                              placeholder="Buscá por nombre (mínimo 2 letras)"
+                              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold outline-none focus:ring-1 focus:ring-blue-500"
+                            />
+                            {articulosDelCatalogo.length > 0 && (
+                              <ul className="border border-slate-100 rounded-lg divide-y divide-slate-100 max-h-44 overflow-y-auto">
+                                {articulosDelCatalogo.map(p => (
+                                  <li key={p.id}>
+                                    <button
+                                      type="button"
+                                      onClick={() => ponerArticulo(p)}
+                                      className="w-full text-left p-2 hover:bg-blue-50 flex justify-between items-center gap-2 cursor-pointer"
+                                    >
+                                      <span className="text-[11px] font-bold text-slate-800 break-words min-w-0">{p.name}</span>
+                                      <span className="text-[11px] font-black text-slate-900 shrink-0">{fmt(p.price)}</span>
+                                    </button>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                            {buscarArticulo.trim().length >= 2 && articulosDelCatalogo.length === 0 && (
+                              <p className="text-[10px] font-bold text-slate-400 px-1">Sin resultados a la venta con ese nombre.</p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Lo que va a quedar, antes de confirmar. */}
+                      {totalesBorrador && (
+                        <div className="p-2.5 bg-slate-50 border-t border-slate-200 space-y-1 text-[11px] font-bold text-slate-600">
+                          <div className="flex justify-between"><span>Subtotal</span><span>{fmt(totalesBorrador.subtotal)}</span></div>
+                          {totalesBorrador.couponDiscountAmount > 0 && (
+                            <div className="flex justify-between text-blue-600">
+                              <span>Cupón {selectedOrder.couponCode} ({selectedOrder.couponPercent}%)</span>
+                              <span>-{fmt(totalesBorrador.couponDiscountAmount)}</span>
+                            </div>
+                          )}
+                          {selectedOrder.delivery === 'envio' && (
+                            <>
+                              <div className="flex justify-between"><span>Envío</span><span>{fmt(totalesBorrador.shippingBruto)}</span></div>
+                              {totalesBorrador.shippingDescuento > 0 && (
+                                <div className="flex justify-between text-emerald-700">
+                                  <span>Descuento envío {configEnvio.descuentoEnvioPct}%</span>
+                                  <span>-{fmt(totalesBorrador.shippingDescuento)}</span>
+                                </div>
+                              )}
+                            </>
+                          )}
+                          <div className="flex justify-between items-end pt-1 border-t border-slate-200">
+                            <span className="font-black text-slate-800 uppercase text-[10px] tracking-wider">Total nuevo</span>
+                            <span className="text-base font-black text-slate-900">{fmt(totalesBorrador.total)}</span>
+                          </div>
+                          {totalesBorrador.total !== selectedOrder.total && (
+                            <p className="text-[10px] font-bold text-amber-700">
+                              Antes: {fmt(selectedOrder.total)}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="p-2.5 bg-white border-t border-slate-200 grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={cancelarEdicionPedido}
+                          className="min-h-[40px] text-[11px] font-black rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          disabled={guardandoPedido || !totalesBorrador}
+                          onClick={guardarEdicionPedido}
+                          className="min-h-[40px] text-[11px] font-black rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                        >
+                          {guardandoPedido ? 'Guardando…' : 'Guardar cambios'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
                   <div className="border border-slate-100 rounded-xl divide-y divide-slate-100 overflow-hidden text-xs">
                     {selectedOrder.items.map((it, idx) => (
                       <div key={idx} className="p-2.5 flex justify-between items-center bg-white">
@@ -5140,6 +5491,7 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                       <span className="text-sm font-black text-slate-900">{fmt(selectedOrder.total)}</span>
                     </div>
                   </div>
+                  )}
                 </div>
 
                 {/* Estatus updates buttons */}

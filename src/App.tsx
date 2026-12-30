@@ -763,6 +763,27 @@ export default function App() {
     }
   };
 
+  /**
+   * Guarda un pedido ya editado desde el panel (artículos, totales, forma de
+   * pago). Es la misma escritura que handleUpdateOrderStatus: setDoc con el
+   * documento entero, sin docId, que es metadato local.
+   */
+  const handleUpdateOrder = async (docId: string, updated: Order) => {
+    const updatedList = orders.map(o => (o.docId === docId ? { ...updated, docId } : o));
+    setOrders(updatedList);
+
+    if (!isAdmin) {
+      // Un cliente no edita pedidos: si llegara acá, no se escribe nada.
+      return;
+    }
+    try {
+      const { docId: _omitDocId, ...payload } = updated;
+      await setDoc(doc(db, 'orders', docId), payload);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `orders/${docId}`);
+    }
+  };
+
   const handleSaveBanner = async (banner: PromoBanner) => {
     const updated = banners.some(b => b.id === banner.id)
       ? banners.map(b => b.id === banner.id ? banner : b)
@@ -889,6 +910,9 @@ export default function App() {
     }
     if (typeof orderDetails.cashAmount === 'number' && orderDetails.cashAmount > 0) {
       finalOrder.cashAmount = Math.round(orderDetails.cashAmount);
+    }
+    if (typeof orderDetails.shippingBruto === 'number') {
+      finalOrder.shippingBruto = Math.round(orderDetails.shippingBruto);
     }
 
     const updatedList = [finalOrder, ...orders];
@@ -1114,6 +1138,7 @@ export default function App() {
             onAddProduct={handleAddProduct}
             onDeleteProduct={handleDeleteProduct}
             onUpdateOrderStatus={handleUpdateOrderStatus}
+            onUpdateOrder={handleUpdateOrder}
             onBulkImportProducts={handleBulkImportProducts}
             goBackToStore={() => setView('storefront')}
             newOrderToast={newOrderToast}

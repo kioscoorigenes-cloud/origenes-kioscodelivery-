@@ -1437,6 +1437,9 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
         delivery: deliveryMode,
         // Envio realmente cobrado (0 si es gratis), no la tarifa de la zona.
         shipping: shippingCost,
+        // Base + metros, sin el descuento: el panel lo necesita para recalcular
+        // el envio si despues se edita el pedido.
+        ...(deliveryMode === 'envio' ? { shippingBruto: envio.bruto } : {}),
         total: finalTotal,
         qrDiscountAmount,
         ...(appliedCoupon ? {
@@ -1462,6 +1465,9 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
         delivery: deliveryMode,
         // Envio realmente cobrado (0 si es gratis), no la tarifa de la zona.
         shipping: shippingCost,
+        // Base + metros, sin el descuento: el panel lo necesita para recalcular
+        // el envio si despues se edita el pedido.
+        ...(deliveryMode === 'envio' ? { shippingBruto: envio.bruto } : {}),
         total: finalTotal,
         qrDiscountAmount,
         ...(appliedCoupon ? {
@@ -4274,6 +4280,12 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                   <span className="font-black text-[#1A1A1A]">Total Facturado</span>
                   <span className="font-black text-[#1E3A5F] text-base">{fmt(liveOrder.total)}</span>
                 </div>
+                {/* Si el local edito el pedido, el cliente no se entera por el total solo. */}
+                {Array.isArray(liveOrder.modificaciones) && liveOrder.modificaciones.length > 0 && (
+                  <p className="text-[10px] font-bold text-[#8B6914] bg-[#FDF6E3] border border-[#E8D9A8] rounded-lg px-2 py-1.5 leading-relaxed">
+                    ✏️ El kiosco ajustó tu pedido. Total original {fmt(liveOrder.modificaciones[0].totalAnterior)} → ahora {fmt(liveOrder.total)}.
+                  </p>
+                )}
                 <div className="flex justify-between items-center py-2 text-xs flex-wrap gap-1">
                   <span className="text-[#8B8B80] font-bold uppercase">Estatus pedido</span>
                   <span className="text-xs font-black text-[#1E3A5F] bg-[#1E3A5F]/5 px-2.5 py-0.5 rounded leading-none border border-[#1E3A5F]/15 font-sans">

@@ -74,7 +74,7 @@ service cloud.firestore {
          'status', 'customerName', 'customerPhone', 'customerLocation',
          'paymentMethod', 'paymentStatus', 'deliveryDay', 'scheduledDate',
          'qrDiscountAmount', 'couponCode', 'couponPercent', 'couponDiscountAmount',
-         'cashAmount'
+         'cashAmount', 'shippingBruto', 'modificaciones'
        ]);
      }
 
@@ -107,7 +107,13 @@ service cloud.firestore {
               (o.couponPercent == null || (o.couponPercent is number && o.couponPercent >= 0 && o.couponPercent <= 100)) &&
               (o.couponDiscountAmount == null || (o.couponDiscountAmount is number && o.couponDiscountAmount >= 0)) &&
               // Efectivo: con cuanto abona el cliente, para el vuelto.
-              (o.get('cashAmount', 0) is number && o.get('cashAmount', 0) >= 0);
+              (o.get('cashAmount', 0) is number && o.get('cashAmount', 0) >= 0) &&
+              // Envio antes del descuento, para poder recalcularlo al editar.
+              (o.get('shippingBruto', 0) is number && o.get('shippingBruto', 0) >= 0) &&
+              // Historial de ediciones del panel: solo lo escribe un admin
+              // (allow update ya exige isAdmin()).
+              (o.get('modificaciones', []) is list) &&
+              o.get('modificaciones', []).size() <= 20;
      }
 
     // --- Declarative Rules per Collection path ---
