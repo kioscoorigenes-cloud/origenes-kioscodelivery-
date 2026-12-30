@@ -73,7 +73,8 @@ service cloud.firestore {
          'id', 'timestamp', 'items', 'subtotal', 'delivery', 'shipping', 'total',
          'status', 'customerName', 'customerPhone', 'customerLocation',
          'paymentMethod', 'paymentStatus', 'deliveryDay', 'scheduledDate',
-         'qrDiscountAmount', 'couponCode', 'couponPercent', 'couponDiscountAmount'
+         'qrDiscountAmount', 'couponCode', 'couponPercent', 'couponDiscountAmount',
+         'cashAmount'
        ]);
      }
 
@@ -104,7 +105,9 @@ service cloud.firestore {
               (o.qrDiscountAmount == null || (o.qrDiscountAmount is number && o.qrDiscountAmount >= 0)) &&
               (o.couponCode == null || (o.couponCode is string && o.couponCode.size() <= 50)) &&
               (o.couponPercent == null || (o.couponPercent is number && o.couponPercent >= 0 && o.couponPercent <= 100)) &&
-              (o.couponDiscountAmount == null || (o.couponDiscountAmount is number && o.couponDiscountAmount >= 0));
+              (o.couponDiscountAmount == null || (o.couponDiscountAmount is number && o.couponDiscountAmount >= 0)) &&
+              // Efectivo: con cuanto abona el cliente, para el vuelto.
+              (o.get('cashAmount', 0) is number && o.get('cashAmount', 0) >= 0);
      }
 
     // --- Declarative Rules per Collection path ---

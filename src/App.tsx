@@ -887,6 +887,9 @@ export default function App() {
     if (orderDetails.scheduledDate) {
       finalOrder.scheduledDate = orderDetails.scheduledDate;
     }
+    if (typeof orderDetails.cashAmount === 'number' && orderDetails.cashAmount > 0) {
+      finalOrder.cashAmount = Math.round(orderDetails.cashAmount);
+    }
 
     const updatedList = [finalOrder, ...orders];
     setOrders(updatedList);

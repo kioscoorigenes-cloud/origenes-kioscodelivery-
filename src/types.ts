@@ -75,6 +75,8 @@ export interface Order {
   couponDiscountAmount?: number;
   deliveryDay?: 'same' | 'next';
   scheduledDate?: string;
+  /** Efectivo: con cuánto avisó que abona, para preparar el vuelto. */
+  cashAmount?: number;
 }
 
 export interface Category {

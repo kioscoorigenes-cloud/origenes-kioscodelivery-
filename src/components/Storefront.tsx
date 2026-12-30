@@ -22,6 +22,7 @@ import { DeliveryMapTracker } from './DeliveryMapTracker';
 import { Modal } from './Modal';
 import { evaluarAlertaSync, textoAlertaSync, type EstadoSyncPasos } from '../utils/estadoSync';
 import { calcularEnvio, textoDesgloseEnvio, CONFIG_ENVIO_DEFAULT, type ConfigEnvio } from '../utils/envio';
+import { PAGO_EFECTIVO, PAGO_POSNET } from '../utils/pago';
 import origenesLogo from '../assets/images/origenes_emblem_128.png';
 
 // WhatsApp del kiosco: +54 9 2901 60-2109.
@@ -143,13 +144,6 @@ class MapsErrorBoundary extends Component<MapsErrorBoundaryProps, MapsErrorBound
     return this.props.children;
   }
 }
-
-// Datos de transferencia que ve el cliente. PENDIENTE: cargar los datos reales.
-// Mientras TRANSFER_ALIAS esté vacío, la opción "Transferencia" no se muestra.
-const TRANSFER_TITULAR = '';
-const TRANSFER_ALIAS = '';
-const TRANSFER_CVU = ''; // opcional
-const TRANSFER_ENABLED = TRANSFER_ALIAS.trim() !== '' && TRANSFER_TITULAR.trim() !== '';
 
 const ENVIO_MINIMO = 3000; // pesos mínimos para realizar un envío
 
@@ -546,8 +540,8 @@ export const Storefront: React.FC<StorefrontProps> = ({
             }, [customerPhone, customerLocation, deliveryMode, addressStreet, addressUnit, selectedZoneLabel]);
 
   // Payment Selection States - fully processed on page
-  const [paymentMethod, setPaymentMethod] = useState<'tarjeta_posnet' | 'transferencia_qr' | 'efectivo'>('efectivo');
-  const [bankReceiptChecked, setBankReceiptChecked] = useState<boolean>(false);
+  // Solo dos formas de pago, las dos al recibir. No aceptamos transferencias.
+  const [paymentMethod, setPaymentMethod] = useState<'tarjeta_posnet' | 'efectivo'>('efectivo');
   // Consentimiento de terminos: se exige antes de enviar el pedido.
   const [aceptaTerminos, setAceptaTerminos] = useState<boolean>(false);
   const [cashAmountPaidWith, setCashAmountPaidWith] = useState<string>('');
@@ -1053,11 +1047,6 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
   
   
 
-  // El pago con QR ya no tiene descuento (decision del cliente):
-  // es un metodo de pago mas, sin promo asociada.
-  const selectQRPayment = () => {
-    setPaymentMethod('transferencia_qr');
-  };
 
   const handleApplyCoupon = async () => {
     const code = couponInput.trim().toUpperCase();
@@ -1340,12 +1329,6 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
       return;
     }
 
-    // Additional validations based on payment method chosen on the page
-    if (paymentMethod === 'transferencia_qr' && !bankReceiptChecked) {
-      setFormError('Por favor, confirmá la realización de la transferencia tildando la casilla.');
-      return;
-    }
-
     if (paymentMethod === 'efectivo' && cashAmountPaidWith) {
       const payVal = Number(cashAmountPaidWith);
       if (payVal > 0 && payVal < finalTotal) {
@@ -1364,18 +1347,8 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
 
     const executeOrderSubmission = () => {
       // Determine final labels for our database representation
-      let methodLabel = '';
-      let statusLabel = 'pendiente';
-      if (paymentMethod === 'tarjeta_posnet') {
-        methodLabel = 'Tarjeta (posnet al recibir)';
-        statusLabel = 'pendiente';
-      } else if (paymentMethod === 'transferencia_qr') {
-        methodLabel = 'QR';
-        statusLabel = 'pendiente';
-      } else {
-        methodLabel = 'Efectivo (Abonás al recibir)';
-        statusLabel = 'pendiente';
-      }
+      const methodLabel = paymentMethod === 'tarjeta_posnet' ? PAGO_POSNET : PAGO_EFECTIVO;
+      const statusLabel = 'pendiente';
 
       // Compile WhatsApp message structure
       let waMsg = `*Nuevo pedido - Orígenes Kiosco*\n`;
@@ -1399,7 +1372,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
         }
       }
 
-      waMsg += `*Pago de la Página:* ${statusLabel === 'aprobado' ? 'APROBADO ONLINE' : 'PENDIENTE'}\n`;
+      waMsg += `*Cobro:* AL RECIBIR EL PEDIDO\n`;
       waMsg += `=========================\n\n`;
       
       const orderItems: any[] = [];
@@ -1472,7 +1445,11 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
           couponDiscountAmount
         } : {}),
         deliveryDay: resolvedDeliveryDay,
-        scheduledDate: resolvedScheduledDate
+        scheduledDate: resolvedScheduledDate,
+        // Con cuanto abona en efectivo: el repartidor sale con el vuelto listo.
+        ...(paymentMethod === 'efectivo' && Number(cashAmountPaidWith) > 0
+          ? { cashAmount: Math.round(Number(cashAmountPaidWith)) }
+          : {}),
       }, customerName, customerPhone, deliveryMode === 'envio' ? customerLocation : undefined, methodLabel, statusLabel);
 
       const nextId = orders.length ? Math.max(...orders.map(o => o.id)) + 1 : 1000;
@@ -1521,11 +1498,10 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
       setLastPlacedOrder(simulatedOrder);
       setTrackerDismissed(false);
       setCart({}); // Reset shopping bag
-      // Sin esto el cupon y el pago QR quedaban aplicados al pedido siguiente.
+      // Sin esto el cupon quedaba aplicado al pedido siguiente.
       setAppliedCoupon(null);
       setCouponInput('');
       setPaymentMethod('efectivo');
-      setBankReceiptChecked(false);
       setAceptaTerminos(false);
       setCashAmountPaidWith('');
       setShowCheckoutModal(false);
@@ -2924,31 +2900,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                     <label className="text-[10px] font-black text-white/70 uppercase tracking-widest block text-center">
                       💳 Seleccioná tu forma de pago
                     </label>
-                    <div className={`grid ${TRANSFER_ENABLED ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5 bg-[#1A1A1A]/60 p-1 rounded-xl text-center`}>
-                      <button
-                        type="button"
-                        onClick={() => setPaymentMethod('tarjeta_posnet')}
-                        className={`min-h-[44px] py-2 text-[11px] font-black rounded-lg transition-all cursor-pointer ${
-                          paymentMethod === 'tarjeta_posnet'
-                            ? 'bg-[#1E3A5F] text-white shadow-xs'
-                            : 'text-[#AAAA9F] hover:text-white/70 hover:bg-[#1A1A1A]/40'
-                        }`}
-                      >
-                        💳 Tarjeta
-                      </button>
-                      {TRANSFER_ENABLED && (
-                      <button
-                        type="button"
-                        onClick={selectQRPayment}
-                        className={`relative min-h-[44px] py-2 text-[11px] font-black rounded-lg transition-all cursor-pointer ${
-                          paymentMethod === 'transferencia_qr'
-                            ? 'bg-[#1E3A5F] text-white shadow-xs'
-                            : 'text-[#AAAA9F] hover:text-white/70 hover:bg-[#1A1A1A]/40'
-                        }`}
-                      >
-                        📱 Transferencia
-                      </button>
-                      )}
+                    <div className="grid grid-cols-2 gap-1.5 bg-[#1A1A1A]/60 p-1 rounded-xl text-center">
                       <button
                         type="button"
                         onClick={() => setPaymentMethod('efectivo')}
@@ -2959,6 +2911,17 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                         }`}
                       >
                         💵 Efectivo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPaymentMethod('tarjeta_posnet')}
+                        className={`min-h-[44px] py-2 text-[10px] font-black rounded-lg transition-all cursor-pointer leading-tight ${
+                          paymentMethod === 'tarjeta_posnet'
+                            ? 'bg-[#1E3A5F] text-white shadow-xs'
+                            : 'text-[#AAAA9F] hover:text-white/70 hover:bg-[#1A1A1A]/40'
+                        }`}
+                      >
+                        💳 Posnet al recibir<br />(tarjeta o QR)
                       </button>
                     </div>
                   </div>
@@ -3809,9 +3772,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                       <div className="border-t border-[#E8E8E0]/50 pt-2">
                         <span className="text-[8.5px] font-black text-[#8B8B80] uppercase tracking-wider block mb-0.5">Forma de Pago</span>
                         <p className="font-bold text-[#1A1A1A] font-sans">
-                          {paymentMethod === 'tarjeta_posnet' && '💳 Tarjeta (pagás al recibir)'}
-                          {paymentMethod === 'transferencia_qr' && '📱 Transferencia'}
-                          {paymentMethod === 'efectivo' && '💵 Efectivo (Abonás al recibir)'}
+                          {paymentMethod === 'tarjeta_posnet' ? '💳 Posnet al recibir (tarjeta o QR)' : '💵 Efectivo'}
                         </p>
                         {paymentMethod === 'efectivo' && cashAmountPaidWith && (
                           <p className="text-[10.5px] text-emerald-600 font-black mt-1 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-100 inline-block font-sans animate-pulse">
@@ -4065,31 +4026,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                     Método de Pago (Procesado en la Página)
                   </label>
                   
-                  <div className={`grid ${TRANSFER_ENABLED ? 'grid-cols-3' : 'grid-cols-2'} gap-1 bg-[#F5F5F0] p-1 rounded-xl text-center`}>
-                    <button
-                      type="button"
-                      onClick={() => setPaymentMethod('tarjeta_posnet')}
-                      className={`min-h-[44px] py-2 text-[11px] font-black rounded-lg transition-all ${
-                        paymentMethod === 'tarjeta_posnet'
-                          ? 'bg-white text-[#1A1A1A] shadow border border-[#E8E8E0]'
-                          : 'text-[#8B8B80] hover:text-[#1A1A1A]'
-                      }`}
-                    >
-                      💳 Tarjeta
-                    </button>
-                    {TRANSFER_ENABLED && (
-                    <button
-                      type="button"
-                      onClick={selectQRPayment}
-                      className={`relative min-h-[44px] py-2 text-[11px] font-black rounded-lg transition-all ${
-                        paymentMethod === 'transferencia_qr'
-                          ? 'bg-white text-[#1A1A1A] shadow border border-[#E8E8E0]'
-                          : 'text-[#8B8B80] hover:text-[#1A1A1A]'
-                      }`}
-                    >
-                      📱 Transferencia
-                    </button>
-                    )}
+                  <div className="grid grid-cols-2 gap-1 bg-[#F5F5F0] p-1 rounded-xl text-center">
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('efectivo')}
@@ -4101,45 +4038,28 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                     >
                       💵 Efectivo
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('tarjeta_posnet')}
+                      className={`min-h-[44px] py-2 text-[10px] font-black rounded-lg transition-all leading-tight ${
+                        paymentMethod === 'tarjeta_posnet'
+                          ? 'bg-white text-[#1A1A1A] shadow border border-[#E8E8E0]'
+                          : 'text-[#8B8B80] hover:text-[#1A1A1A]'
+                      }`}
+                    >
+                      💳 Posnet al recibir<br />(tarjeta o QR)
+                    </button>
                   </div>
 
                   {/* Payment Details Form Panels */}
                   {paymentMethod === 'tarjeta_posnet' && (
                     <div className="bg-[#FAFAF8] border border-[#E8E8E0] p-3.5 rounded-xl text-left font-sans">
                       <div className="bg-[#1E3A5F]/5 border border-[#1E3A5F]/15 p-2.5 rounded-lg">
-                        <span className="text-xs uppercase font-black text-[#1E3A5F] block leading-none">💳 TARJETA DE DÉBITO O CRÉDITO</span>
+                        <span className="text-xs uppercase font-black text-[#1E3A5F] block leading-none">💳 POSNET AL RECIBIR (TARJETA O QR)</span>
                         <p className="text-xs text-[#1E3A5F] font-bold leading-relaxed mt-1">
-                          {deliveryMode === 'envio' ? 'Pagás con tarjeta al recibir tu pedido: el repartidor lleva el posnet.' : 'Pagás con tarjeta al retirar tu pedido en el local.'}
+                          {deliveryMode === 'envio' ? 'El repartidor lleva el posnet: pagás con tarjeta de débito, crédito o QR al recibir el pedido.' : 'Pagás con tarjeta de débito, crédito o QR en el posnet del local al retirar.'}
                         </p>
-                        <p className="text-[10.5px] text-[#555555] font-semibold leading-relaxed mt-1">No te pedimos los datos de tu tarjeta en la app.</p>
-                      </div>
-                    </div>
-                  )}
-
-                  {paymentMethod === 'transferencia_qr' && (
-                    <div className="bg-[#FAFAF8] border border-[#E8E8E0] p-3.5 rounded-xl space-y-3.5">
-                      <div className="bg-white p-3 rounded-xl border border-[#F0F0E8] space-y-1.5 text-[10.5px] font-semibold text-[#333333] text-left">
-                        <p className="text-[#8B8B80] font-bold uppercase tracking-wider text-[8.5px] leading-none mb-1">Datos para transferir</p>
-                        <p>👤 <b>Titular:</b> {TRANSFER_TITULAR}</p>
-                        <p>🎯 <b>Alias:</b> <span className="bg-[#1E3A5F]/5 text-[#1E3A5F] px-1.5 py-0.5 rounded font-black border border-[#1E3A5F]/15 text-[10.5px] inline-block font-mono select-all">{TRANSFER_ALIAS}</span></p>
-                        {TRANSFER_CVU && <p>🏦 <b>CVU/CBU:</b> <span className="text-[10px] font-mono select-all block mt-0.5 bg-[#FAFAF8] p-1 text-[#555555] rounded">{TRANSFER_CVU}</span></p>}
-                        <p className="text-[10px] text-[#8B8B80] font-semibold">Transferí el total y el local confirma el pago antes de preparar tu pedido.</p>
-                      </div>
-
-                      <div className="flex items-start gap-2.5 p-2 bg-[#FAFAF8] border border-[#F0F0E8] hover:bg-[#F5F5F0]/80 transition-colors rounded-xl cursor-pointer">
-                        <input 
-                          id="bank-receipt-checkbox"
-                          type="checkbox"
-                          checked={bankReceiptChecked}
-                          onChange={(e) => setBankReceiptChecked(e.target.checked)}
-                          className="mt-1 h-3.5 w-3.5 rounded border-[#D4D4CC] text-[#1E3A5F] focus:ring-[#1E3A5F] cursor-pointer"
-                        />
-                        <label 
-                          htmlFor="bank-receipt-checkbox"
-                          className="text-[10px] text-[#555555] font-bold leading-tight cursor-pointer select-none flex-1 py-0.5"
-                        >
-                          Confirmo haber acreditado el total de <b>{fmt(finalTotal)}</b> mediante escaneo de QR o transferencia.
-                        </label>
+                        <p className="text-[10.5px] text-[#555555] font-semibold leading-relaxed mt-1">No te pedimos los datos de tu tarjeta en la app. No aceptamos transferencias.</p>
                       </div>
                     </div>
                   )}
