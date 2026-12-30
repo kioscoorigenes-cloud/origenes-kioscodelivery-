@@ -25,7 +25,8 @@ import { PriceFlaggedReview } from './PriceFlaggedReview';
 import { ProductosParaRevisar } from './ProductosParaRevisar';
 import { VerificarGondola } from './VerificarGondola';
 import { ConfigStarPOS } from './ConfigStarPOS';
-import { CONFIG_ENVIO_DEFAULT, type ConfigEnvio } from '../utils/envio';
+import { ConfigEnvioCard } from './ConfigEnvio';
+import { CONFIG_ENVIO_DEFAULT, calcularEnvio, type ConfigEnvio } from '../utils/envio';
 import { textoPagoAdmin, formaPagoDe, etiquetaGuardada, type FormaPago } from '../utils/pago';
 import { linkLlamar, linkWhatsappPedido } from '../utils/contacto';
 import { sePuedeEditar, aplicarEdicion, recalcularTotales, textoModificado } from '../utils/pedidoEdicion';
@@ -3604,10 +3605,12 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                   🛵 Zonas de Entrega & Envío
                 </h3>
                 <p className="text-[10px] text-slate-500 font-bold uppercase mt-1 leading-normal font-sans">
-                  Precio Base: $4.000 + $100 por cada 100 metros
+                  Base ${configEnvio.precioBase.toLocaleString('es-AR')} hasta {configEnvio.kmBase} km + ${configEnvio.precioPorPaso.toLocaleString('es-AR')} cada {configEnvio.pasoMetros} m
                 </p>
               </div>
             </div>
+
+            <ConfigEnvioCard configEnvio={configEnvio} onToast={showToast} />
 
             {/* DELIVERY CUTOFF CONFIGURATION CARD */}
             <div className="bg-white p-6 rounded-2xl border border-slate-200/70 shadow-sm flex flex-col gap-3">
@@ -3739,7 +3742,7 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                     Zonas Guardadas ({deliveryZones.length})
                   </h4>
                   <p className="text-[11px] text-slate-500 leading-relaxed mt-1">
-                    Estas zonas se muestran al cliente en el carrito de compras para calcular su envío de forma exacta.
+                    Estas zonas se muestran al cliente en el carrito. El precio sale del taxímetro según los metros de cada una: el campo "Precio final" del formulario ya no se cobra.
                   </p>
                 </div>
 
@@ -3763,8 +3766,13 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                       </div>
                       
                       <div className="flex items-center gap-3">
-                        <span className="text-xs font-mono font-extrabold text-blue-600 bg-white border border-slate-200 px-2 py-1 rounded-lg">
-                          ${zone.price.toLocaleString('es-AR')}
+                        {/* Lo que cobra el taximetro para esta distancia. El campo
+                            "Precio final" de la zona quedo como referencia vieja. */}
+                        <span
+                          className="text-xs font-mono font-extrabold text-blue-600 bg-white border border-slate-200 px-2 py-1 rounded-lg"
+                          title="Calculado con el taxímetro, sin descuento por compra grande"
+                        >
+                          ${calcularEnvio(zone.km, 0, configEnvio).total.toLocaleString('es-AR')}
                         </span>
                         <div className="flex gap-1.5">
                           <button
