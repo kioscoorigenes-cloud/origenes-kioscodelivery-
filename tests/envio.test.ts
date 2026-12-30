@@ -186,3 +186,34 @@ describe('textos para el cliente y el admin', () => {
     );
   });
 });
+
+describe('precio que muestra cada zona en el desplegable del checkout', () => {
+  // El bug que reportó el kiosco: el desplegable mostraba el precio fijo viejo
+  // de la zona ("Kaiken — $9.000") pero se cobraba el del taxímetro ($8.000).
+  // Lo que se muestra es calcularEnvio(km, 0) — sin descuento, porque el
+  // descuento por compra grande depende del subtotal y va en una línea aparte.
+  const ZONAS: [string, number, number][] = [
+    ['Centro', 1, 4000],
+    ['Rio Pipo', 3, 6000],
+    ['La Cantera', 3, 6000],
+    ['Solidaridad/640 Viviendas', 4, 7000],
+    ['Kaiken', 5, 8000],
+    ['Las Raices', 6, 9000],
+    ['Andorra', 7, 10000],
+    ['zona norte alta', 8, 11000],
+  ];
+
+  it.each(ZONAS)('%s (%i km) muestra y cobra lo mismo', (_name, km, esperado) => {
+    expect(calcularEnvio(km, 0, cfg).total).toBe(esperado);
+    // Y con un subtotal chico (sin llegar al umbral) cobra exactamente eso.
+    expect(calcularEnvio(km, 5000, cfg).total).toBe(esperado);
+  });
+
+  it('con compra grande el cobro baja 20% respecto de lo que muestra la opción', () => {
+    const muestra = calcularEnvio(5, 0, cfg).total;      // Kaiken: $8.000
+    const cobra = calcularEnvio(5, 25000, cfg).total;    // −20%:   $6.400
+    expect(muestra).toBe(8000);
+    expect(cobra).toBe(6400);
+    expect(calcularEnvio(5, 25000, cfg).bruto).toBe(muestra);
+  });
+});

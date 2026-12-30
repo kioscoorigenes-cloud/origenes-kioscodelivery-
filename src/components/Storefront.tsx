@@ -1,4 +1,4 @@
-import React, { Component, useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { AnimatePresence, m } from 'motion/react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { FixedSizeList } from 'react-window';
@@ -76,74 +76,6 @@ const parseOrderDate = (timestamp: TimestampLike): Date => {
   if (typeof ts.toDate === 'function') return (ts as { toDate: () => Date }).toDate();
   return new Date();
 };
-
-interface MapsErrorBoundaryProps {
-  children: React.ReactNode;
-  onCalculateShipping: (info: { distanceKm: number; durationMins: number; fee: number; address: string }) => void;
-  selectedZoneLabel?: string;
-  dynamicShippingCost?: number;
-}
-
-interface MapsErrorBoundaryState {
-  hasError: boolean;
-}
-
-class MapsErrorBoundary extends Component<MapsErrorBoundaryProps, MapsErrorBoundaryState> {
-  props: MapsErrorBoundaryProps;
-  state: MapsErrorBoundaryState = {
-    hasError: false
-  };
-
-  constructor(props: MapsErrorBoundaryProps) {
-    super(props);
-    this.props = props;
-  }
-
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-
-  componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
-    console.error("MapsErrorBoundary caught an error:", error, errorInfo);
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return (
-        <div className="bg-[#FAFAF8] border border-[#E8E8E0] rounded-2xl p-5 space-y-4 text-left">
-          <p className="text-xs font-bold text-[#555555] uppercase tracking-wide flex items-center gap-1.5">
-            📍 Seleccioná tu zona de entrega (Servicio Alternativo)
-          </p>
-          <div className="grid grid-cols-1 gap-2">
-            {[
-              { label: 'Zona 1 — Hasta 2 km (Río Pipo y alrededores)', fee: 800, dist: 1.5 },
-              { label: 'Zona 2 — Entre 2 y 4 km (La Frontera / Glaciar)', fee: 1200, dist: 3 },
-              { label: 'Zona 3 — Entre 4 y 6 km (Sarmiento / Bahía Golondrina)', fee: 1800, dist: 5 },
-              { label: 'Zona 4 — Más de 6 km (Centro y Costa)', fee: 2500, dist: 7 },
-            ].map(z => {
-              const isSelected = this.props.selectedZoneLabel === z.label || (!this.props.selectedZoneLabel && this.props.dynamicShippingCost === z.fee);
-              return (
-                <button
-                  type="button"
-                  key={z.label}
-                  onClick={() => this.props.onCalculateShipping({ distanceKm: z.dist, durationMins: Math.round(z.dist * 4), fee: z.fee, address: z.label })}
-                  className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold transition-all shadow-2xs hover:shadow-xs active:scale-98 cursor-pointer border ${
-                    isSelected 
-                      ? 'bg-[#1E3A5F]/5 border-[#1E3A5F] text-[#1E3A5F] font-black' 
-                      : 'bg-white border-[#E8E8E0] text-[#333333] hover:border-[#1E3A5F] hover:text-[#1E3A5F]'
-                  }`}
-                >
-                  {z.label} — <span className={isSelected ? 'text-[#1E3A5F] font-extrabold' : 'text-[#1E3A5F] font-black'}>${z.fee.toLocaleString('es-AR')}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
 
 const ENVIO_MINIMO = 3000; // pesos mínimos para realizar un envío
 
@@ -521,7 +453,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
   const [addressStreet, setAddressStreet] = useState<string>('');
   const [addressUnit, setAddressUnit] = useState<string>('');
   const [addressNotes, setAddressNotes] = useState<string>('');
-  const [selectedZoneLabel, setSelectedZoneLabel] = useState<string>('Centro');
+  const [selectedZoneLabel, setSelectedZoneLabel] = useState<string>('');
 
   useEffect(() => {
     const parts = [];
@@ -1252,22 +1184,47 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
   // Km de la zona elegida. La app no mide la distancia real hasta la casa del
   // cliente (no hay Distance Matrix ni geocoding): el taximetro corre sobre los
   // km que tiene cargada cada zona en delivery_zones.
-  const zonaKm = useMemo(() => {
+  // Las zonas que se le ofrecen al cliente: las de Firestore si ya estan
+  // cargadas, si no las de respaldo. Siempre ordenadas de mas cerca a mas
+  // lejos para que el desplegable se lea de corrido.
+  const zonasDisponibles = useMemo(() => {
+    const desdeDb = (deliveryZones || []).filter(z => z && z.name && Number.isFinite(z.km));
+    const lista = desdeDb.length > 0
+      ? desdeDb.map(z => ({ name: z.name, km: z.km }))
+      : Object.entries(KM_ZONA_FALLBACK).map(([name, km]) => ({ name, km }));
+    return [...lista].sort((a, b) => a.km - b.km);
+  }, [deliveryZones]);
+
+  // Lo que paga cada zona segun el taximetro, sin descuento: el descuento por
+  // compra grande depende del subtotal y se muestra aparte en el carrito.
+  const costoDeZona = useCallback(
+    (km: number) => calcularEnvio(km, 0, configEnvio).total,
+    [configEnvio]
+  );
+
+  // null = el cliente todavia no eligio zona. Nunca cae en una zona por
+  // defecto: cobrar los km del Centro mientras el select muestra otra cosa
+  // fue justamente el bug que reporto el kiosco.
+  const zonaKm = useMemo<number | null>(() => {
+    if (!selectedZoneLabel) return null;
     const z = (deliveryZones || []).find(x => x.name === selectedZoneLabel);
     if (z && Number.isFinite(z.km)) return z.km;
-    return KM_ZONA_FALLBACK[selectedZoneLabel] ?? 1;
+    const fallback = KM_ZONA_FALLBACK[selectedZoneLabel];
+    return Number.isFinite(fallback) ? fallback : null;
   }, [deliveryZones, selectedZoneLabel]);
+
+  const faltaElegirZona = deliveryMode === 'envio' && zonaKm === null;
 
   const cuponEnvioGratis = !!appliedCoupon && appliedCoupon.type === 'shipping_free';
 
   // Taximetro: base + cada tramo empezado, menos el descuento por compra grande.
   const envio = useMemo(
-    () => calcularEnvio(zonaKm, subtotal, configEnvio, { cuponEnvioGratis }),
+    () => calcularEnvio(zonaKm ?? 0, subtotal, configEnvio, { cuponEnvioGratis }),
     [zonaKm, subtotal, configEnvio, cuponEnvioGratis]
   );
 
   const isFreeShipping = cuponEnvioGratis;
-  const shippingCost = deliveryMode === 'envio' ? envio.total : 0;
+  const shippingCost = deliveryMode === 'envio' && zonaKm !== null ? envio.total : 0;
 
   const hasCouponDiscount = !!appliedCoupon && appliedCoupon.type === 'discount';
 
@@ -1316,6 +1273,10 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
     }
     if (!customerPhone.trim() || customerPhone.replace(/[^\d]/g, '').length < 8) {
       setFormError('Por favor, ingresá un número de celular de contacto válido.');
+      return;
+    }
+    if (deliveryMode === 'envio' && !selectedZoneLabel) {
+      setFormError('Elegí tu zona de envío para calcular el costo.');
       return;
     }
     if (deliveryMode === 'envio' && !addressStreet.trim()) {
@@ -2851,16 +2812,20 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                     {deliveryMode === 'envio' ? (
                       <div className="flex flex-col gap-1">
                         <div className="flex justify-between text-[#E8A838] text-xs font-bold uppercase tracking-wider">
-                          <span>Costo de Envío ({selectedZoneLabel})</span>
-                          {isFreeShipping ? (
+                          <span>Costo de Envío{selectedZoneLabel ? ` (${selectedZoneLabel})` : ''}</span>
+                          {faltaElegirZona ? (
+                            <span className="font-mono text-[#E8A838]">A definir</span>
+                          ) : isFreeShipping ? (
                             <span className="font-mono text-emerald-400">Gratis</span>
                           ) : (
                             <span className="font-mono">{fmt(envio.bruto)}</span>
                           )}
                         </div>
                         {/* Desglose del taximetro: que parte es la base y que parte los metros. */}
-                        <p className="text-[10px] text-[#AAAA9F] font-semibold">{textoDesgloseEnvio(envio)}</p>
-                        {!isFreeShipping && envio.descuento > 0 && (
+                        <p className="text-[10px] text-[#AAAA9F] font-semibold">
+                          {faltaElegirZona ? 'Elegí tu zona para ver el costo del envío' : textoDesgloseEnvio(envio)}
+                        </p>
+                        {!faltaElegirZona && !isFreeShipping && envio.descuento > 0 && (
                           <div className="flex justify-between text-emerald-400 text-xs font-bold uppercase tracking-wider">
                             <span>Descuento envío {envio.descuentoPct}%</span>
                             <span className="font-mono">-{fmt(envio.descuento)}</span>
@@ -3926,41 +3891,12 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                           onChange={(e) => setSelectedZoneLabel(e.target.value)}
                           className="w-full px-3 py-2.5 bg-white border border-[#E8E8E0] rounded-xl focus:ring-2 focus:ring-[#1E3A5F] outline-none text-xs text-[#1A1A1A] font-bold transition-all shadow-2xs"
                         >
-                          {(deliveryZones && deliveryZones.length > 0) ? (
-                            deliveryZones.map(z => (
-                              <option key={z.id} value={z.name}>
-                                {z.name} ({Math.round(z.km * 1000).toLocaleString('es-AR')} m) — ${z.price.toLocaleString('es-AR')}
-                              </option>
-                            ))
-                          ) : (
-                            ['Centro', 'Rio Pipo', 'La Cantera', 'Solidaridad/640 Viviendas', 'Kaiken', 'Las Raices', 'Andorra', 'zona norte alta'].map(name => {
-                              const fallbackPrices: Record<string, number> = {
-                                'Centro': 5000,
-                                'Rio Pipo': 7000,
-                                'La Cantera': 7000,
-                                'Solidaridad/640 Viviendas': 8000,
-                                'Kaiken': 9000,
-                                'Las Raices': 10000,
-                                'Andorra': 11000,
-                                'zona norte alta': 12000
-                              };
-                              const fallbackKms: Record<string, number> = {
-                                'Centro': 1,
-                                'Rio Pipo': 3,
-                                'La Cantera': 3,
-                                'Solidaridad/640 Viviendas': 4,
-                                'Kaiken': 5,
-                                'Las Raices': 6,
-                                'Andorra': 7,
-                                'zona norte alta': 8
-                              };
-                              return (
-                                <option key={name} value={name}>
-                                  {name} ({(fallbackKms[name] * 1000).toLocaleString('es-AR')} m) — ${fallbackPrices[name].toLocaleString('es-AR')}
-                                </option>
-                              );
-                            })
-                          )}
+                          <option value="">Elegí tu zona</option>
+                          {zonasDisponibles.map(z => (
+                            <option key={z.name} value={z.name}>
+                              {z.name} ({Math.round(z.km * 1000).toLocaleString('es-AR')} m) — {fmt(costoDeZona(z.km))}
+                            </option>
+                          ))}
                         </select>
                       </div>
 
@@ -4015,7 +3951,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
 
                     <div className="bg-[#1E3A5F]/5 border border-[#1E3A5F]/15 text-[10.5px] text-[#1E3A5F] p-3 rounded-xl font-bold flex justify-between items-center mt-3">
                       <span>Costo de Envío:</span>
-                      <span className="font-extrabold text-[#1E3A5F] font-mono text-xs">{isFreeShipping ? 'Gratis' : fmt(shippingCost)}</span>
+                      <span className="font-extrabold text-[#1E3A5F] font-mono text-xs">{faltaElegirZona ? 'Elegí tu zona' : isFreeShipping ? 'Gratis' : fmt(shippingCost)}</span>
                     </div>
                   </div>
                 ) : (
@@ -4029,7 +3965,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                 {/* Paso 2: MÉTODO DE PAGO EN LA PÁGINA */}
                 <div className="space-y-2">
                   <label className="text-[11px] font-black text-[#8B8B80] uppercase tracking-wider block">
-                    Método de Pago (Procesado en la Página)
+                    Forma de pago (pagás al recibir)
                   </label>
                   
                   <div className="grid grid-cols-2 gap-1 bg-[#F5F5F0] p-1 rounded-xl text-center">
