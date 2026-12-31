@@ -4,13 +4,14 @@ import { useAdmin } from './hooks/useAdmin';
 import { Storefront } from './components/Storefront';
 import Onboarding from './components/Onboarding';
 import { Product, Order, PromoBanner, DeliveryZone, Combo } from './types';
-import { DEFAULT_PRODUCTS, HIDDEN_CATS, getFallbackStoreImage } from './data';
+import { DEFAULT_PRODUCTS, HIDDEN_CATS, getFallbackStoreImage, esProductoUsable } from './data';
 import { playChime } from './utils/audio';
 import { requestNotificationPermission, notifyNewOrder, notifyOrderStatusChange } from './utils/pushNotifications';
 import { orderStatusLabel } from './utils/orderStatus';
 import { authedFetch } from './utils/authedFetch';
 import type { EstadoSyncPasos } from './utils/estadoSync';
 import { leerConfigEnvio, CONFIG_ENVIO_DEFAULT, type ConfigEnvio } from './utils/envio';
+import { conTiempoLimite, type ResultadoPedido } from './utils/pedidoEnvio';
 import { collection, onSnapshot, doc, setDoc, deleteDoc, addDoc } from 'firebase/firestore';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { db, auth, handleFirestoreError, OperationType } from './firebase';
@@ -51,7 +52,10 @@ const healProduct = (p: Product): Product => {
   return p;
 };
 
-const healProductList = (list: Product[]): Product[] => list.map(healProduct);
+// Cura la foto y, antes de eso, descarta los documentos que no sirven (sin id
+// numerico o sin nombre): si entran, revientan el carrito y los buscadores.
+const healProductList = (list: Product[]): Product[] =>
+  list.filter(esProductoUsable).map(healProduct);
 
 const readLocalProducts = (): Product[] | null => {
   const raw = localStorage.getItem('origenes_products');
@@ -152,30 +156,11 @@ export default function App() {
     setShowOnboarding(false);
   };
 
-  const [products, setProducts] = useState<Product[]>(() => {
-    const local = localStorage.getItem('origenes_products');
-    if (local) {
-      try {
-        const decoded = JSON.parse(local);
-        if (decoded && decoded.length > 0) {
-          const healed = decoded.map((p: Product) => {
-            if (!p.image || p.image.trim() === '' || !p.image.startsWith('http')) {
-              const defaultMatch = DEFAULT_PRODUCTS.find(d => d.id === p.id);
-              if (defaultMatch) {
-                return { ...p, image: defaultMatch.image };
-              }
-              return { ...p, image: getFallbackStoreImage(p.name, p.brand, p.cat) };
-            }
-            return p;
-          });
-          return healed;
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return [];
-  });
+  // Una sola via de curado (healProductList): tambien descarta lo que una
+  // version anterior pudo haber dejado guardado sin id o sin nombre.
+  const [products, setProducts] = useState<Product[]>(
+    () => healProductList(readLocalProducts() ?? [])
+  );
 
   const [productsStatus, setProductsStatus] = useState<'loading' | 'ready' | 'error' | 'loadingMore'>(
     () => (readLocalProducts() ? 'ready' : 'loading')
@@ -328,6 +313,9 @@ export default function App() {
   const [hasMore, setHasMore] = useState<boolean>(true);
   const fetchLock = useRef(false);
   const realtimeLoaded = useRef(false); // true cuando onSnapshot ya trajo todos los productos
+  // Igual que realtimeLoaded pero como estado: el panel necesita re-renderizar
+  // para dejar de mostrar los contadores calculados sobre la pagina de 50.
+  const [catalogoCompleto, setCatalogoCompleto] = useState(false);
 
   const loadProducts = async (reset: boolean = false, currentCatVal = dbCategory) => {
     // Si onSnapshot ya cargó todos los productos, no hace falta getDocs paginado
@@ -369,6 +357,7 @@ export default function App() {
       const fetchedProds: Product[] = [];
       snapshot.forEach(doc => {
         const p = doc.data() as Product;
+        if (!esProductoUsable(p)) return;
         if (!HIDDEN_CATS.has(p.cat)) fetchedProds.push(p);
       });
 
@@ -433,15 +422,22 @@ export default function App() {
     const unsubProducts = onSnapshot(collection(db, 'products'), (snapshot) => {
       if (snapshot.metadata.hasPendingWrites) return; // Ignorar escrituras locales
       const updatedProducts: Product[] = [];
+      let descartados = 0;
       snapshot.forEach(docSnap => {
         const p = docSnap.data() as Product;
+        // Documentos incompletos de Firestore: se cuentan y se ignoran.
+        if (!esProductoUsable(p)) { descartados++; return; }
         if (!HIDDEN_CATS.has(p.cat)) updatedProducts.push(p);
       });
+      if (descartados > 0) {
+        console.warn(`[products] ${descartados} documento(s) sin id o sin nombre ignorados.`);
+      }
       if (updatedProducts.length > 0) {
         const healed = healProductList(updatedProducts);
         healed.sort((a, b) => a.id - b.id);
         setProducts(healed);
         realtimeLoaded.current = true; // Marca que onSnapshot ya trajo todo
+        setCatalogoCompleto(true);
         setProductsStatus('ready');
         localStorage.setItem('origenes_products', JSON.stringify(healed));
         setHasMore(false); // Ya tenemos todos los productos
@@ -867,7 +863,7 @@ export default function App() {
     location?: string,
     paymentMethod?: string,
     paymentStatus?: string
-  ) => {
+  ): Promise<ResultadoPedido> => {
     const nextId = orders.length ? Math.max(...orders.map(o => o.id)) + 1 : 1000;
 
     // Un pedido programado para el día siguiente entra como 'pending_confirmation':
@@ -915,22 +911,30 @@ export default function App() {
       finalOrder.shippingBruto = Math.round(orderDetails.shippingBruto);
     }
 
-    const updatedList = [finalOrder, ...orders];
-    setOrders(updatedList);
-
-    const isAdminUser = isAdmin;
-    if (!isAdminUser) {
-      localStorage.setItem('origenes_orders', JSON.stringify(updatedList));
-    }
-
     try {
       // addDoc genera un ID único del lado de Firestore. Antes se usaba
       // max(id)+1 como nombre de documento, así que dos pedidos simultáneos
       // calculaban el mismo ID y el segundo sobrescribía al primero.
-      const created = await addDoc(collection(db, 'orders'), finalOrder);
-      // Se compara por identidad de objeto, no por Order.id: ese número puede
-      // repetirse entre pedidos.
-      setOrders(prev => prev.map(o => (o === finalOrder ? { ...o, docId: created.id } : o)));
+      // conTiempoLimite: si el SDK de Firestore queda en un estado roto, el
+      // addDoc no resuelve NI rechaza nunca. Sin este limite el cliente se
+      // quedaba esperando para siempre y la app daba el pedido por bueno.
+      const created = await conTiempoLimite(
+        addDoc(collection(db, 'orders'), finalOrder),
+        20000,
+        'Firestore no respondió al guardar el pedido.'
+      );
+      // Recién ahora el pedido existe: antes se agregaba a la lista y al
+      // localStorage aunque el guardado fallara, y el cliente veía
+      // "¡Pedido confirmado!" por un pedido que no llegó nunca al local.
+      const guardado: Order = { ...finalOrder, docId: created.id };
+      setOrders(prev => [guardado, ...prev]);
+      if (!isAdmin) {
+        // El cliente lee sus pedidos del localStorage (la regla `list` es solo
+        // para el admin), así que ahí tiene que quedar el pedido ya guardado.
+        try {
+          localStorage.setItem('origenes_orders', JSON.stringify([guardado, ...orders]));
+        } catch (e) { /* almacenamiento lleno o no disponible */ }
+      }
       // Guardamos el pedido activo para que el cliente lo siga en vivo.
       try { localStorage.setItem('origenes_active_order_id', created.id); } catch (e) { /* almacenamiento no disponible */ }
       setActiveOrderDocId(created.id);
@@ -956,8 +960,13 @@ export default function App() {
         .catch(e => {
           console.warn('[Billing API Warning] Venta guardada localmente, sincronización externa diferida:', e.message);
         });
+      return { ok: true, docId: created.id, order: guardado };
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `orders/${nextId}`);
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Error desconocido al guardar el pedido.',
+      };
     }
   };
 
@@ -1161,6 +1170,7 @@ export default function App() {
             hasMore={hasMore}
             loadMoreProducts={loadMoreProducts}
             productsStatus={productsStatus}
+            catalogoCompleto={catalogoCompleto}
             deliveryCutoffHour={deliveryCutoffHour}
             onUpdateDeliveryCutoffHour={handleUpdateDeliveryCutoffHour}
           />

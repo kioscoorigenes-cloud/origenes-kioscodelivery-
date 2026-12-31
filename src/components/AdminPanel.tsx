@@ -127,6 +127,8 @@ interface AdminPanelProps {
   hasMore?: boolean;
   loadMoreProducts?: () => void;
   productsStatus?: 'loading' | 'ready' | 'error' | 'loadingMore';
+  /** true cuando `products` es el catálogo entero y no una página de 50. */
+  catalogoCompleto?: boolean;
   deliveryCutoffHour?: number;
   onUpdateDeliveryCutoffHour?: (hour: number) => Promise<void>;
 }
@@ -161,6 +163,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   hasMore,
   loadMoreProducts,
   productsStatus,
+  catalogoCompleto = false,
   deliveryCutoffHour,
   onUpdateDeliveryCutoffHour
 }) => {
@@ -1197,16 +1200,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
 
     const revenue = todayOrders.reduce((sum, o) => sum + (o.status !== 'cancelado' ? o.total : 0), 0);
-    const activeProducts = products.filter(p => p.inStock).length;
-    const outOfStockProducts = products.filter(p => !p.inStock).length;
+
+    // Un producto cuenta como "en stock" con el mismo criterio que usa la
+    // tienda para mostrarlo: marcado activo Y con unidades (o sin cantidad
+    // cargada). Antes solo miraba inStock, así que los que tenían stockQty 0
+    // figuraban como disponibles aunque la tienda no los mostrara.
+    const conStock = products.filter(p => p.inStock && (p.stockQty == null || p.stockQty > 0)).length;
+    const pausados = products.filter(p => !p.inStock).length;
 
     return {
       todayOrdersCount: todayOrders.length,
       todayRevenue: revenue,
-      activeProductsCount: activeProducts,
-      outOfStockCount: outOfStockProducts
+      activeProductsCount: conStock,
+      outOfStockCount: pausados,
+      // Los contadores de productos solo son ciertos con el catálogo entero
+      // cargado: con la carga paginada son los de los primeros 50.
+      productosConfiables: catalogoCompleto,
+      totalCatalogo: products.length
     };
-  }, [orders, products]);
+  }, [orders, products, catalogoCompleto]);
 
   // ── Edición del pedido desde el panel ────────────────────────────────────
   // Los artículos se tocan en un borrador y recién al confirmar se recalcula
@@ -2006,7 +2018,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         // Build map for existing products to update/reuse its ID
         const existingByName: Record<string, Product> = {};
         products.forEach(p => {
-          existingByName[p.name.toLowerCase().trim()] = p;
+          existingByName[(p.name || '').toLowerCase().trim()] = p;
         });
 
         let indexId = products.length ? Math.max(...products.map(p => p.id)) + 1 : 1000;
@@ -2418,14 +2430,26 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
 
               <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm">
                 <span className="text-xl bg-blue-50 shadow p-1.5 rounded-lg">📦</span>
-                <h4 className="text-2xl font-black text-slate-800 mt-3 leading-none">{stats.activeProductsCount}</h4>
-                <p className="text-[10.5px] text-slate-400 mt-1 font-semibold leading-tight">Productos en Stock</p>
+                <h4 className="text-2xl font-black text-slate-800 mt-3 leading-none">
+                  {stats.productosConfiables ? stats.activeProductsCount : '—'}
+                </h4>
+                <p className="text-[10.5px] text-slate-400 mt-1 font-semibold leading-tight">
+                  Productos en Stock
+                  {stats.productosConfiables
+                    ? <span className="block text-slate-300">de {stats.totalCatalogo} en el catálogo</span>
+                    : <span className="block text-slate-300">cargando catálogo…</span>}
+                </p>
               </div>
 
               <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm">
                 <span className="text-xl bg-blue-50 shadow p-1.5 rounded-lg">⚠️</span>
-                <h4 className="text-2xl font-black text-blue-600 mt-3 leading-none">{stats.outOfStockCount}</h4>
-                <p className="text-[10.5px] text-slate-400 mt-1 font-semibold leading-tight">Artículos Pausados</p>
+                <h4 className="text-2xl font-black text-blue-600 mt-3 leading-none">
+                  {stats.productosConfiables ? stats.outOfStockCount : '—'}
+                </h4>
+                <p className="text-[10.5px] text-slate-400 mt-1 font-semibold leading-tight">
+                  Artículos Pausados
+                  {!stats.productosConfiables && <span className="block text-slate-300">cargando catálogo…</span>}
+                </p>
               </div>
             </div>
 
@@ -2841,7 +2865,7 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                       }
                       return t.cat === tab.catKey;
                     });
-                    const missingCount = catTemplates.filter(t => !products.some(p => p.name.toLowerCase() === t.name.toLowerCase())).length;
+                    const missingCount = catTemplates.filter(t => !products.some(p => (p.name || '').toLowerCase() === t.name.toLowerCase())).length;
 
                     return (
                       <button
@@ -2881,8 +2905,8 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                     return t.cat === activeTabInfo.catKey;
                   });
 
-                  const addedTemplates = activeTemplates.filter(t => products.some(p => p.name.toLowerCase() === t.name.toLowerCase()));
-                  const missingTemplates = activeTemplates.filter(t => !products.some(p => p.name.toLowerCase() === t.name.toLowerCase()));
+                  const addedTemplates = activeTemplates.filter(t => products.some(p => (p.name || '').toLowerCase() === t.name.toLowerCase()));
+                  const missingTemplates = activeTemplates.filter(t => !products.some(p => (p.name || '').toLowerCase() === t.name.toLowerCase()));
 
                   return (
                     <div className="flex flex-col gap-3 animate-fade-in" id="carga-rapida-container">
@@ -2941,7 +2965,7 @@ className="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700/
                       {/* TEMPLATES GRID */}
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                         {activeTemplates.map(t => {
-                          const exists = products.some(p => p.name.toLowerCase() === t.name.toLowerCase());
+                          const exists = products.some(p => (p.name || '').toLowerCase() === t.name.toLowerCase());
                           const currentPrice = templatePrices[t.name] !== undefined ? templatePrices[t.name] : t.price;
 
                           return (

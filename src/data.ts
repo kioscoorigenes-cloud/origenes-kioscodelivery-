@@ -923,12 +923,38 @@ export const PROMOS_LIST: Promo[] = [
     // Sin ofertas activas por el momento. Agregá objetos Promo acá cuando haya promociones reales para publicar.
     ];
 
+/**
+ * Un documento de `products` sirve en la app solo si tiene un id numerico y un
+ * nombre. El carrito se indexa por id (`cart[id]`, `products.find(x => x.id ===
+ * parseInt(idStr))`) y media interfaz hace `p.name.toLowerCase()`.
+ *
+ * En Firestore hay documentos viejos a los que les falta uno u otro: 7 tienen
+ * solo price e inStock, y 28 no tienen id. La carga paginada nunca los trajo
+ * (ordena por `id`, y Firestore excluye los documentos sin ese campo), pero el
+ * listener en tiempo real lee la coleccion entera y si­ los traia. Descartarlos
+ * aca evita que lleguen a la tienda o al panel.
+ */
+export const esProductoUsable = (p: unknown): p is Product => {
+  if (!p || typeof p !== 'object') return false;
+  const prod = p as Partial<Product>;
+  return typeof prod.id === 'number' && Number.isFinite(prod.id) &&
+         typeof prod.name === 'string' && prod.name.trim() !== '';
+};
+
 export const getFallbackStoreImage = (
-  name: string,
-  brand: string = "",
-  cat: string = "",
+  name?: string | null,
+  brand?: string | null,
+  cat?: string | null,
 ): string => {
-  const norm = `${name} ${brand} ${cat}`.toLowerCase();
+  // Hay documentos en Firestore sin name/brand/cat. Antes esto reventaba con
+  // "Cannot read properties of undefined (reading 'split')" DENTRO del
+  // onSnapshot de products, lo que dejaba la cola interna del SDK de Firestore
+  // en estado fallado: se cortaba la actualizacion en vivo del catalogo y las
+  // escrituras posteriores (como el addDoc del pedido) no resolvian nunca.
+  const nombre = typeof name === 'string' ? name : "";
+  const marca = typeof brand === 'string' ? brand : "";
+  const rubro = typeof cat === 'string' ? cat : "";
+  const norm = `${nombre} ${marca} ${rubro}`.toLowerCase();
 
   // Specific major high-fidelity online asset matches (will try to resolve first)
   if (norm.includes("pepsi")) {
@@ -1176,15 +1202,15 @@ export const getFallbackStoreImage = (
   }
 
   // Clean values for XML/SVG safety
-  const safeName = (name || "Producto")
+  const safeName = (nombre || "Producto")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
-  const displayBrand = brand
-    ? brand.toUpperCase()
-    : (cat || "Kiosco").toUpperCase();
+  const displayBrand = marca
+    ? marca.toUpperCase()
+    : (rubro || "Kiosco").toUpperCase();
   const safeBrand = displayBrand
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -1192,19 +1218,20 @@ export const getFallbackStoreImage = (
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
 
+  // Id del gradiente: se calcula una sola vez y sobre el nombre ya saneado.
+  const gradId = Math.abs(
+    (nombre || "Producto").split("").reduce((a, b) => ((a << 5) - a + b.charCodeAt(0)) | 0, 0),
+  );
+
   // Sleek SVG element with custom layouts
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300" width="100%" height="100%">
     <defs>
-      <linearGradient id="g_${Math.abs(
-        name.split("").reduce((a, b) => ((a << 5) - a + b.charCodeAt(0)) | 0, 0),
-      )}" x1="0%" y1="0%" x2="100%" y2="100%">
+      <linearGradient id="g_${gradId}" x1="0%" y1="0%" x2="100%" y2="100%">
         <stop offset="0%" stop-color="${bgGradient[0]}" />
         <stop offset="100%" stop-color="${bgGradient[1]}" />
       </linearGradient>
     </defs>
-    <rect width="100%" height="100%" fill="url(#g_${Math.abs(
-      name.split("").reduce((a, b) => ((a << 5) - a + b.charCodeAt(0)) | 0, 0),
-    )})" />
+    <rect width="100%" height="100%" fill="url(#g_${gradId})" />
     <circle cx="150" cy="110" r="46" fill="${iconBg}" opacity="0.65" />
     <text x="150" y="127" font-family="system-ui, sans-serif" font-size="44" text-anchor="middle">${icon}</text>
     <text x="150" y="195" font-family="system-ui, sans-serif" font-size="15" font-weight="900" fill="#1E293B" text-anchor="middle">${safeName.substring(

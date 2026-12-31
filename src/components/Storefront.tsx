@@ -22,6 +22,7 @@ import { DeliveryMapTracker } from './DeliveryMapTracker';
 import { Modal } from './Modal';
 import { evaluarAlertaSync, textoAlertaSync, type EstadoSyncPasos } from '../utils/estadoSync';
 import { calcularEnvio, textoDesgloseEnvio, CONFIG_ENVIO_DEFAULT, type ConfigEnvio } from '../utils/envio';
+import { ERROR_PEDIDO_CLIENTE, pedidoGuardado, type ResultadoPedido } from '../utils/pedidoEnvio';
 import { PAGO_EFECTIVO, PAGO_POSNET } from '../utils/pago';
 import origenesLogo from '../assets/images/origenes_emblem_128.png';
 
@@ -39,7 +40,7 @@ interface StorefrontProps {
     location?: string,
     paymentMethod?: string,
     paymentStatus?: string
-  ) => void;
+  ) => Promise<ResultadoPedido>;
   openAdminPanel: () => void;
   onUpdateProduct?: (product: Product) => void;
   onAddProduct?: (product: Product) => void;
@@ -322,6 +323,8 @@ export const Storefront: React.FC<StorefrontProps> = ({
   const [pmQty, setPmQty] = useState<number>(1);
   const [showCheckoutModal, setShowCheckoutModal] = useState<boolean>(false);
   const [lastPlacedOrder, setLastPlacedOrder] = useState<Order | null>(null);
+  // Mientras el pedido viaja a Firestore: bloquea el boton y evita dobles envios.
+  const [enviandoPedido, setEnviandoPedido] = useState<boolean>(false);
 
   const [showHistoryModal, setShowHistoryModal] = useState<boolean>(false);
   const [historyTel, setHistoryTel] = useState<string>(() => localStorage.getItem('origenes_last_phone') || '');
@@ -447,6 +450,10 @@ export const Storefront: React.FC<StorefrontProps> = ({
   
   // Mandatory order details state
   const [customerName, setCustomerName] = useState<string>('');
+  // Nombre que se precargó solo desde la cuenta. Mientras el campo siga teniendo
+  // exactamente eso, al enfocarlo se selecciona entero: antes el cliente tipeaba
+  // y su nombre quedaba pegado al final del nombre de la cuenta.
+  const [nombrePrecargado, setNombrePrecargado] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
   const [customerLocation, setCustomerLocation] = useState<string>('');
   
@@ -789,9 +796,9 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
       }
       if (searchQ.trim()) {
         const q = searchQ.toLowerCase();
-        list = list.filter(p => 
-          p.name.toLowerCase().includes(q) || 
-          p.brand.toLowerCase().includes(q) || 
+        list = list.filter(p =>
+          (p.name || '').toLowerCase().includes(q) ||
+          (p.brand || '').toLowerCase().includes(q) ||
           (p.keywords && p.keywords.includes(q)) ||
           (p.desc && p.desc.toLowerCase().includes(q))
         );
@@ -818,7 +825,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
     const q = searchQ.trim().toLowerCase();
     const matches: string[] = [];
     for (const p of products) {
-      if (p.name.toLowerCase().includes(q) && !matches.includes(p.name)) {
+      if ((p.name || '').toLowerCase().includes(q) && !matches.includes(p.name)) {
         matches.push(p.name);
       }
       if (p.brand && p.brand.toLowerCase().includes(q) && !matches.includes(p.brand)) {
@@ -1139,10 +1146,14 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
   // Sync profile details with form
   useEffect(() => {
     if (phoneUserObj) {
-      if (!customerName) setCustomerName(phoneUserObj.displayName);
+      if (!customerName) { setCustomerName(phoneUserObj.displayName); setNombrePrecargado(phoneUserObj.displayName); }
       if (!customerPhone) setCustomerPhone(phoneUserObj.phoneNumber.replace(/\D/g, '').replace(/^549?/, ''));
     } else if (currentUser) {
-      if (!customerName) setCustomerName(currentUser.displayName || '');
+      if (!customerName) {
+        const deLaCuenta = currentUser.displayName || '';
+        setCustomerName(deLaCuenta);
+        setNombrePrecargado(deLaCuenta);
+      }
     }
   }, [phoneUserObj, currentUser]);
 
@@ -1266,7 +1277,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
     setShowCheckoutModal(true);
   };
 
-  const submitOrder = () => {
+  const submitOrder = async () => {
     if (!customerName.trim()) {
       setFormError('Por favor, ingresá tu nombre completo.');
       return;
@@ -1298,6 +1309,8 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
       }
     }
 
+    if (enviandoPedido) return;
+
     setFormError('');
 
     // Pre-redirection Order Confirmation Check
@@ -1306,7 +1319,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
       return;
     }
 
-    const executeOrderSubmission = () => {
+    const executeOrderSubmission = async () => {
       // Determine final labels for our database representation
       const methodLabel = paymentMethod === 'tarjeta_posnet' ? PAGO_POSNET : PAGO_EFECTIVO;
       const statusLabel = 'pendiente';
@@ -1391,8 +1404,12 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
       const resolvedScheduledDate = getScheduledDateString(resolvedDeliveryDay === 'next' ? 1 : 0);
       const resolvedStatus = resolvedDeliveryDay === 'next' ? 'pending_confirmation' : 'pendiente';
 
-      // Process & dispatch order state to container API and App context
-      onPlaceOrder({
+      // Process & dispatch order state to container API and App context.
+      // Se ESPERA el resultado: hasta que Firestore confirme no se vacia el
+      // carrito ni se muestra "¡Pedido confirmado!".
+      setEnviandoPedido(true);
+      const resultado: ResultadoPedido = await Promise.resolve()
+        .then(() => onPlaceOrder({
         items: orderItems,
         subtotal,
         delivery: deliveryMode,
@@ -1414,37 +1431,25 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
         ...(paymentMethod === 'efectivo' && Number(cashAmountPaidWith) > 0
           ? { cashAmount: Math.round(Number(cashAmountPaidWith)) }
           : {}),
-      }, customerName, customerPhone, deliveryMode === 'envio' ? customerLocation : undefined, methodLabel, statusLabel);
+        }, customerName, customerPhone, deliveryMode === 'envio' ? customerLocation : undefined, methodLabel, statusLabel))
+        .catch((err: unknown): ResultadoPedido => {
+          console.error('[pedido] onPlaceOrder lanzó:', err);
+          return { ok: false, error: err instanceof Error ? err.message : 'Error desconocido.' };
+        });
+      setEnviandoPedido(false);
 
-      const nextId = orders.length ? Math.max(...orders.map(o => o.id)) + 1 : 1000;
-      // Save mock order details
-      const simulatedOrder: Order = {
-        id: nextId,
-        timestamp: new Date().toISOString(),
-        items: orderItems,
-        subtotal,
-        delivery: deliveryMode,
-        // Envio realmente cobrado (0 si es gratis), no la tarifa de la zona.
-        shipping: shippingCost,
-        // Base + metros, sin el descuento: el panel lo necesita para recalcular
-        // el envio si despues se edita el pedido.
-        ...(deliveryMode === 'envio' ? { shippingBruto: envio.bruto } : {}),
-        total: finalTotal,
-        qrDiscountAmount,
-        ...(appliedCoupon ? {
-          couponCode: appliedCoupon.code,
-          couponPercent: appliedCoupon.type === 'discount' ? Math.round(appliedCoupon.value * 100) : 0,
-          couponDiscountAmount
-        } : {}),
-        status: resolvedStatus,
-        customerName,
-        customerPhone,
-        customerLocation: deliveryMode === 'envio' ? customerLocation : undefined,
-        paymentMethod: methodLabel,
-        paymentStatus: statusLabel,
-        deliveryDay: resolvedDeliveryDay,
-        scheduledDate: resolvedScheduledDate
-      };
+      if (!pedidoGuardado(resultado)) {
+        // El carrito NO se toca: el cliente reintenta sin volver a cargar nada.
+        console.error('[pedido] no se pudo guardar:', resultado.error);
+        setFormError(ERROR_PEDIDO_CLIENTE);
+        setShowOrderSummaryScreen(true);
+        return;
+      }
+      // El pedido que de verdad quedo en Firestore, con su docId y su numero.
+      // Antes se guardaba una copia armada a mano ("simulatedOrder") que no
+      // tenia docId ni cashAmount: el seguimiento quedaba huerfano y el monto
+      // con el que abonaba el cliente se perdia.
+      const simulatedOrder: Order = resultado.order;
 
       // Save order to history matching origenes_orders_{telefono}
       const phoneClean = customerPhone.trim();
@@ -1479,7 +1484,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
       // WhatsApp: el aviso del pedido nuevo le entra al local por el panel.
     };
 
-    executeOrderSubmission();
+    await executeOrderSubmission();
   };
 
   // navItemClass eliminado — ahora vive en BottomNav.tsx
@@ -3805,7 +3810,12 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                     autoComplete="name"
                     placeholder="Ej: Juan Pérez"
                     value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
+                    onChange={(e) => { setCustomerName(e.target.value); setNombrePrecargado(''); }}
+                    onFocus={(e) => {
+                      // Solo mientras siga siendo el nombre de la cuenta sin tocar:
+                      // así escribir encima lo reemplaza en vez de agregarse al final.
+                      if (nombrePrecargado && customerName === nombrePrecargado) e.currentTarget.select();
+                    }}
                     className="w-full px-3.5 py-2.5 bg-[#FAFAF8] border border-[#E8E8E0] rounded-xl focus:ring-2 focus:ring-[#1E3A5F] outline-none text-xs text-[#1A1A1A] transition-all font-medium"
                   />
                 </div>
@@ -4098,10 +4108,12 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                   <button 
                     id="btn-checkout-submit"
                     onClick={submitOrder}
-                    disabled={showOrderSummaryScreen && !aceptaTerminos}
+                    disabled={enviandoPedido || (showOrderSummaryScreen && !aceptaTerminos)}
                     className="flex-1 bg-[#1E3A5F] hover:bg-[#1E3A5F] text-white py-3 rounded-xl text-xs font-extrabold shadow shadow-[#1E3A5F]/20 transition-all font-sans animate-pulse cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:animate-none disabled:hover:bg-[#1E3A5F]"
                   >
-                    {showOrderSummaryScreen ? 'Confirmar y Enviar Pedido' : 'Siguiente 👉'}
+                    {enviandoPedido
+                      ? 'Enviando pedido…'
+                      : showOrderSummaryScreen ? 'Confirmar y Enviar Pedido' : 'Siguiente 👉'}
                   </button>
                 </div>
               </div>
@@ -4115,11 +4127,15 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
         {liveOrder && !trackerDismissed && (
           <Modal
             id="order-success-screen"
-            className="fixed inset-0 bg-[#F5F5F0] z-50 flex flex-col"
+            className="fixed inset-0 bg-black/60 z-50 flex justify-center sm:items-center"
             onClose={() => { setTrackerDismissed(true); setLastPlacedOrder(null); }}
             closeOnBackdrop={false}
             labelledBy="order-success-screen-title"
           >
+            {/* El contenido se queda dentro del mismo marco que el resto de la
+                app (430px). Sin este contenedor la pantalla de confirmacion se
+                estiraba a lo ancho de toda la ventana en escritorio. */}
+            <div className="w-full max-w-[430px] h-full sm:h-[92vh] bg-[#F5F5F0] flex flex-col overflow-hidden sm:rounded-[36px] shadow-2xl">
             <div className="bg-emerald-600 text-white text-center py-12 px-4 shrink-0 flex flex-col items-center">
               <div className="w-14 h-14 bg-white/20 rounded-full flex items-center justify-center text-white mb-3 shadow animate-bounce">
                 <CheckCircle2 size={32} />
@@ -4243,6 +4259,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
               >
                 Volver al cat&aacute;logo
               </button>
+            </div>
             </div>
           </Modal>
         )}
