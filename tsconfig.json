@@ -22,5 +22,13 @@
     },
     "allowImportingTsExtensions": true,
     "noEmit": true
-  }
+  },
+  "exclude": [
+    "node_modules",
+    "dist",
+    // Script suelto de exportacion a Excel: usa exceljs, que a proposito NO es
+    // dependencia de la app (solo se instala a mano cuando hay que generar la
+    // planilla). Sin excluirlo, `npm run lint` falla por el import faltante.
+    "scripts/export-stock-negativo.ts"
+  ]
 }

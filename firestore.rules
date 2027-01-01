@@ -27,7 +27,7 @@ service cloud.firestore {
     function isSuperAdmin() {
       return request.auth != null && (
         (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super') ||
+         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('role', '') == 'super') ||
         (request.auth.token.email in ['cam01back@gmail.com','juanpcolinagonzalez@gmail.com','kiosco.origenes@gmail.com','olimpopiquet2019@gmail.com'] && request.auth.token.email_verified == true)
       );
     }
@@ -35,8 +35,8 @@ service cloud.firestore {
     function isValidAdmin(adm) {
       return adm.role is string && (adm.role == 'super' || adm.role == 'admin') &&
              adm.email is string && adm.email.size() > 0 && adm.email.size() <= 200 &&
-             (adm.addedBy == null || (adm.addedBy is string && adm.addedBy.size() <= 128)) &&
-             (adm.addedAt == null || (adm.addedAt is string && adm.addedAt.size() <= 100));
+             (adm.get('addedBy', '') is string && adm.get('addedBy', '').size() <= 128) &&
+             (adm.get('addedAt', '') is string && adm.get('addedAt', '').size() <= 100);
     }
     // Schema and Type Verification for Products
     function isValidProduct(p) {
@@ -45,13 +45,13 @@ service cloud.firestore {
              p.name_lower is string && p.name_lower.size() > 0 && p.name_lower.size() <= 200 &&
              p.brand is string && p.brand.size() <= 100 &&
              p.price is number && p.price >= 0 &&
-             (p.get('orig', null) == null || p.orig is number) &&
+             (p.get('orig', 0) is number) &&
              p.cat is string && p.cat.size() <= 50 &&
              p.desc is string && p.desc.size() <= 2000 &&
              p.inStock is bool &&
              (p.get('featured', false) is bool) &&
              (p.get('neww', false) is bool) &&
-             (p.get('image', null) == null || p.image is string) &&
+             (p.get('image', '') is string) &&
              (p.get('manualStockOverride', false) is bool) &&
              (p.get('manualStockOverrideAt', '') is string) &&
              (p.get('manualPriceOverride', false) is bool) &&
@@ -96,16 +96,24 @@ service cloud.firestore {
               o.status is string && (o.status == 'pendiente' || o.status == 'confirmado' || o.status == 'en_preparacion' || o.status == 'en_camino' || o.status == 'listo' || o.status == 'entregado' || o.status == 'cancelado' || o.status == 'pending_confirmation') &&
               o.customerName is string && o.customerName.size() > 0 && o.customerName.size() <= 200 &&
               o.customerPhone is string && o.customerPhone.size() > 0 && o.customerPhone.size() <= 30 &&
-              (o.customerLocation == null || (o.customerLocation is string && o.customerLocation.size() <= 500)) &&
-              (o.paymentMethod == null || (o.paymentMethod is string && o.paymentMethod.size() <= 100)) &&
-              (o.paymentStatus == null || (o.paymentStatus is string && o.paymentStatus.size() <= 100)) &&
-              (o.deliveryDay == null || o.deliveryDay is string) &&
-              (o.scheduledDate == null || o.scheduledDate is string) &&
+              // OJO: todos los opcionales van SI O SI con get(campo, default).
+              // Leerlos como o.campo hace que la regla REVIENTE cuando la clave
+              // no existe —no que de false— y Firestore deniega la escritura
+              // entera. Eso dejo sin poder crear ningun pedido sin cupon desde
+              // que se agregaron estas validaciones. No volver a o.campo.
+              // customerLocation llega null en los pedidos de retiro, asi que
+              // aca hay que aceptar las dos cosas: ausente y null.
+              (o.get('customerLocation', null) == null ||
+                (o.get('customerLocation', null) is string && o.get('customerLocation', null).size() <= 500)) &&
+              (o.get('paymentMethod', '') is string && o.get('paymentMethod', '').size() <= 100) &&
+              (o.get('paymentStatus', '') is string && o.get('paymentStatus', '').size() <= 100) &&
+              (o.get('deliveryDay', '') is string) &&
+              (o.get('scheduledDate', '') is string) &&
               // Desglose del cobro: montos no negativos, porcentaje 0-100.
-              (o.qrDiscountAmount == null || (o.qrDiscountAmount is number && o.qrDiscountAmount >= 0)) &&
-              (o.couponCode == null || (o.couponCode is string && o.couponCode.size() <= 50)) &&
-              (o.couponPercent == null || (o.couponPercent is number && o.couponPercent >= 0 && o.couponPercent <= 100)) &&
-              (o.couponDiscountAmount == null || (o.couponDiscountAmount is number && o.couponDiscountAmount >= 0)) &&
+              (o.get('qrDiscountAmount', 0) is number && o.get('qrDiscountAmount', 0) >= 0) &&
+              (o.get('couponCode', '') is string && o.get('couponCode', '').size() <= 50) &&
+              (o.get('couponPercent', 0) is number && o.get('couponPercent', 0) >= 0 && o.get('couponPercent', 0) <= 100) &&
+              (o.get('couponDiscountAmount', 0) is number && o.get('couponDiscountAmount', 0) >= 0) &&
               // Efectivo: con cuanto abona el cliente, para el vuelto.
               (o.get('cashAmount', 0) is number && o.get('cashAmount', 0) >= 0) &&
               // Envio antes del descuento, para poder recalcularlo al editar.
@@ -164,8 +172,8 @@ service cloud.firestore {
              c.price is number && c.price > 0 &&
              c.orig is number && c.orig > 0 &&
              c.saving is number && c.saving >= 0 &&
-             (c.image == null || c.image is string) &&
-             (c.active == null || c.active is bool);
+             (c.get('image', '') is string) &&
+             (c.get('active', true) is bool);
     }
 
     match /combos/{comboId} {
