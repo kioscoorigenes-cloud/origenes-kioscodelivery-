@@ -156,6 +156,26 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Cupones de descuento. La tienda los valida leyendo coupons/{CODIGO}, asi
+    // que el `get` es publico: el codigo mismo es el secreto. El `list` NO,
+    // para que no se puedan barrer todos los codigos vigentes.
+    //
+    // Sin este bloque, el catch-all negaba todo y handleApplyCoupon respondia
+    // "Cupon invalido o vencido" para cualquier codigo: la funcion entera
+    // nunca habia funcionado.
+    function isValidCoupon(c) {
+      return c.type is string && (c.type == 'discount' || c.type == 'shipping_free') &&
+             c.value is number && c.value >= 0 && c.value <= 1 &&
+             (c.get('active', true) is bool);
+    }
+
+    match /coupons/{code} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidCoupon(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
     // Contador de numeros de pedido. Lo maneja SOLO el servidor con el Admin
     // SDK (POST /api/store/reservar-numero-pedido), que no pasa por las reglas.
     // Desde el cliente no se lee ni se escribe: si un cliente pudiera tocarlo,

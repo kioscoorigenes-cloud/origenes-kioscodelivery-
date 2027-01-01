@@ -23,6 +23,7 @@ import { Modal } from './Modal';
 import { evaluarAlertaSync, textoAlertaSync, type EstadoSyncPasos } from '../utils/estadoSync';
 import { calcularEnvio, textoDesgloseEnvio, CONFIG_ENVIO_DEFAULT, type ConfigEnvio } from '../utils/envio';
 import { ERROR_PEDIDO_CLIENTE, pedidoGuardado, type ResultadoPedido } from '../utils/pedidoEnvio';
+import { textoTieneAlcohol } from '../utils/alcohol';
 import { PAGO_EFECTIVO, PAGO_POSNET } from '../utils/pago';
 import origenesLogo from '../assets/images/origenes_emblem_128.png';
 
@@ -79,6 +80,13 @@ const parseOrderDate = (timestamp: TimestampLike): Date => {
 };
 
 const ENVIO_MINIMO = 3000; // pesos mínimos para realizar un envío
+/**
+ * Tope de unidades por producto en un pedido. Vale incluso cuando hay stock de
+ * sobra: un pedido de 500 gaseosas de un kiosco de barrio es un error de tipeo
+ * o una broma, no una venta.
+ */
+const TOPE_UNIDADES = 24;
+
 
 /**
  * Km de cada zona de Ushuaia, por si todavía no se cargó delivery_zones.
@@ -174,7 +182,18 @@ export const Storefront: React.FC<StorefrontProps> = ({
   const [ageVerified, setAgeVerified] = useState<boolean>(() => {
     try { return sessionStorage.getItem('origenes_age_verified') === 'true'; } catch { return false; }
   });
-  const [pendingAlcoholCat, setPendingAlcoholCat] = useState<string | null>(null);
+  /**
+   * Accion que quedo esperando la confirmacion de edad. Antes el age-gate
+   * vivia solo en el nav de categorias, asi que se esquivaba entrando por el
+   * buscador, Ofertas, Novedades, las sugerencias o el modal de producto.
+   * Ahora cualquier camino que lleve a alcohol (ver la categoria o agregar al
+   * carrito) pasa por aca.
+   */
+  const [accionTrasEdad, setAccionTrasEdad] = useState<(() => void) | null>(null);
+  // useState guarda funciones como actualizador, por eso el wrapper.
+  const pedirEdad = useCallback((accion: () => void) => {
+    setAccionTrasEdad(() => accion);
+  }, []);
 
   useEffect(() => {
     if (onDbCategoryChange) {
@@ -867,12 +886,58 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
   const [cartSuggestion, setCartSuggestion] = useState<Product | null>(null);
   const [showCartSuggestion, setShowCartSuggestion] = useState(false);
 
-  const addToCart = (productId: number | string, qtyToAdd = 1) => {
-    setCart(prev => ({
-      ...prev,
-      [productId]: (prev[productId] || 0) + qtyToAdd
-    }));
-    showToast(`Agregado al carrito`);
+  /**
+   * Cuántas unidades se pueden llevar de un producto.
+   *
+   * Los combos (id que empieza con 'c') no tienen stock propio, así que se
+   * limitan por el tope general. Un producto sin stockQty cargado (todavía son
+   * unos cuantos) también: no sabemos cuántas unidades hay, y frenar la venta
+   * por eso sería peor que el problema.
+   */
+  const topeDeUnidades = useCallback((productId: number | string): number => {
+    if (String(productId).startsWith('c')) return TOPE_UNIDADES;
+    const p = products.find(x => String(x.id) === String(productId));
+    if (!p || typeof p.stockQty !== 'number' || !Number.isFinite(p.stockQty)) return TOPE_UNIDADES;
+    return Math.max(0, Math.min(TOPE_UNIDADES, Math.floor(p.stockQty)));
+  }, [products]);
+
+  /**
+   * Si lo que se agrega es alcohol. Para productos mira la categoria; para
+   * combos (id que empieza con 'c') no hay categoria, asi que se busca una
+   * palabra de alcohol en el nombre y en el detalle. Un falso positivo solo
+   * suma una confirmacion de edad de mas, que es el lado barato del error.
+   */
+  const esAlcohol = useCallback((productId: number | string): boolean => {
+    const idStr = String(productId);
+    if (idStr.startsWith('c')) {
+      const combo = combosList.find(c => String(c.id) === idStr);
+      if (!combo) return false;
+      return textoTieneAlcohol(`${combo.name || ''} ${combo.items || ''}`);
+    }
+    const p = products.find(x => String(x.id) === idStr);
+    if (!p) return false;
+    const cat = p.cat || inferCategory(p);
+    return ALCOHOL_CATS.has(cat);
+  }, [products, combosList]);
+
+  // El agregado real, sin age-gate. Lo llama addToCart (que si lo chequea) y
+  // tambien el boton "Si, tengo +18" del modal, para no volver a preguntar.
+  const agregarAlCarrito = (productId: number | string, qtyToAdd = 1) => {
+    const tope = topeDeUnidades(productId);
+    const actual = cart[productId] || 0;
+    if (actual >= tope) {
+      showToast(tope === 0
+        ? 'No queda stock de este producto'
+        : `Solo quedan ${tope} unidades de este producto`);
+      return;
+    }
+    const cantidad = Math.min(tope, actual + qtyToAdd);
+    setCart(prev => ({ ...prev, [productId]: cantidad }));
+    if (cantidad < actual + qtyToAdd) {
+      showToast(`Agregamos ${cantidad - actual}: es todo el stock que queda`);
+    } else {
+      showToast(`Agregado al carrito`);
+    }
     // Show related product suggestion
     const added = products.find(p => String(p.id) === String(productId));
     if (added) {
@@ -888,7 +953,20 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
     }
   };
 
+  /**
+   * Age-gate +18 al agregar al carrito, venga de donde venga (nav, buscador,
+   * Ofertas, Novedades, sugerencias, modal de producto, combos).
+   */
+  const addToCart = (productId: number | string, qtyToAdd = 1) => {
+    if (!ageVerified && esAlcohol(productId)) {
+      pedirEdad(() => agregarAlCarrito(productId, qtyToAdd));
+      return;
+    }
+    agregarAlCarrito(productId, qtyToAdd);
+  };
+
   const changeQty = (productId: number | string, delta: number) => {
+    const tope = topeDeUnidades(productId);
     setCart(prev => {
       const cur = prev[productId] || 0;
       const res = cur + delta;
@@ -896,6 +974,10 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
         const copy = { ...prev };
         delete copy[productId];
         return copy;
+      }
+      if (res > tope) {
+        showToast(`Solo quedan ${tope} unidades de este producto`);
+        return { ...prev, [productId]: tope };
       }
       return { ...prev, [productId]: res };
     });
@@ -931,42 +1013,17 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
     });
   };
 
-  // ── Sync favoritos con Firestore ──────────────────────────────────
-  const favSyncedRef = useRef(false);
-  useEffect(() => {
-    const phone = (() => { try { return localStorage.getItem('origenes_last_phone') ?? ''; } catch { return ''; } })();
-    if (!phone) return;
-    const favDocRef = doc(db, 'favorites', phone);
-    // Al montar: leer Firestore y merge con localStorage
-    if (!favSyncedRef.current) {
-      favSyncedRef.current = true;
-      getDoc(favDocRef).then(snap => {
-        if (snap.exists()) {
-          const remote: number[] = snap.data().productIds ?? [];
-          setFavorites(local => {
-            const merged = Array.from(new Set([...local, ...remote]));
-            localStorage.setItem('origenes_favorites', JSON.stringify(merged));
-            return merged;
-          });
-        } else {
-          // No existe en Firestore — subir localStorage
-          if (favorites.length > 0) {
-            setDoc(favDocRef, { productIds: favorites }, { merge: true }).catch(() => {});
-          }
-        }
-      }).catch(() => {});
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Guardar en Firestore cada vez que cambian los favoritos
-  useEffect(() => {
-    if (!favSyncedRef.current) return; // No guardar antes del sync inicial
-    const phone = (() => { try { return localStorage.getItem('origenes_last_phone') ?? ''; } catch { return ''; } })();
-    if (!phone) return;
-    const favDocRef = doc(db, 'favorites', phone);
-    setDoc(favDocRef, { productIds: favorites }, { merge: true }).catch(() => {});
-  }, [favorites]);
+  // Los favoritos viven SOLO en el localStorage del celular.
+  //
+  // Habia una sincronizacion con Firestore en favorites/{telefono}, pero el
+  // documento se indexaba por el numero de telefono y en la tienda no hay
+  // sesion: cualquier regla que la habilitara dejaria que quien conozca un
+  // celular lea y pise los favoritos de esa persona. Ademas nunca funciono
+  // (no habia regla para la coleccion, asi que cada marcada disparaba un
+  // permission-denied que se tragaba un .catch vacio).
+  //
+  // Si algun dia hace falta que sincronicen entre dispositivos, primero hay
+  // que tener una sesion de verdad del cliente y usar su uid, no el telefono.
 
   const [showAccountModal, setShowAccountModal] = useState<boolean>(false);
   const [showInstallGuide, setShowInstallGuide] = useState<boolean>(false);
@@ -1288,6 +1345,52 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
     }
     if (deliveryMode === 'envio' && !selectedZoneLabel) {
       setFormError('Elegí tu zona de envío para calcular el costo.');
+      return;
+    }
+
+    // Revalidacion contra el catalogo de AHORA. Entre que el cliente armo el
+    // carrito y confirma pueden pasar minutos, y el sync de StarPOS corre cada
+    // hora: lo que se pauso o se quedo sin stock se saca del pedido y se avisa,
+    // en vez de mandarle al kiosco algo que no puede despachar.
+    const pausados: string[] = [];
+    const recortados: string[] = [];
+    const carritoRevisado: Record<string, number> = {};
+    for (const [idStr, qtyVal] of Object.entries(cart)) {
+      const qty = Number(qtyVal);
+      if (!Number.isFinite(qty) || qty <= 0) continue;
+      if (idStr.startsWith('c')) { carritoRevisado[idStr] = qty; continue; }
+      const p = products.find(x => String(x.id) === idStr);
+      if (!p) { pausados.push('un producto que ya no está'); continue; }
+      if (!isInStock(p)) { pausados.push(p.name); continue; }
+      const tope = topeDeUnidades(idStr);
+      if (qty > tope) { recortados.push(`${p.name} (quedan ${tope})`); carritoRevisado[idStr] = tope; continue; }
+      carritoRevisado[idStr] = qty;
+    }
+
+    if (pausados.length > 0 || recortados.length > 0) {
+      setCart(carritoRevisado);
+      const partes: string[] = [];
+      if (pausados.length > 0) partes.push(`Se quedaron sin stock: ${pausados.join(', ')}.`);
+      if (recortados.length > 0) partes.push(`Ajustamos la cantidad de: ${recortados.join(', ')}.`);
+      if (Object.keys(carritoRevisado).length === 0) {
+        setFormError(partes.join(' ') + ' Tu carrito quedó vacío, elegí otros productos.');
+        setShowCheckoutModal(false);
+        setShowOrderSummaryScreen(false);
+      } else {
+        setFormError(partes.join(' ') + ' Revisá el pedido y confirmá de nuevo.');
+        setShowOrderSummaryScreen(false);
+      }
+      return;
+    }
+
+    // El minimo de envio se revalida aca tambien: el boton del carrito ya lo
+    // bloquea, pero si algo se saco del pedido el subtotal pudo quedar abajo.
+    if (deliveryMode === 'envio' && subtotal < ENVIO_MINIMO) {
+      setFormError(
+        `El monto mínimo para envío es ${fmt(ENVIO_MINIMO)}. ` +
+        `Te faltan ${fmt(ENVIO_MINIMO - subtotal)}, o podés elegir retirar por el local.`
+      );
+      setShowOrderSummaryScreen(false);
       return;
     }
     if (deliveryMode === 'envio' && !addressStreet.trim()) {
@@ -2118,7 +2221,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                       }
                       // Age-gate: si es categoría de alcohol y no verificó edad, pedir confirmación
                       if (ALCOHOL_CATS.has(c.id) && !ageVerified) {
-                        setPendingAlcoholCat(c.id);
+                        pedirEdad(() => setCurrentCat(c.id));
                         return;
                       }
                       setCurrentCat(c.id);
@@ -2964,11 +3067,11 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
       {/* CORE MODAL FOR OUT-OF-STOCK PRODUCT AND SIMILAR SUGGESTIONS */}
       <AnimatePresence>
         {/* Age verification modal — Google Play alcohol policy compliance */}
-        {pendingAlcoholCat && (
+        {accionTrasEdad && (
           <Modal
             id="age-verification-modal"
             className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center cursor-pointer"
-            onClose={() => setPendingAlcoholCat(null)}
+            onClose={() => setAccionTrasEdad(null)}
             labelledBy="age-verification-title"
           >
             <div
@@ -2988,7 +3091,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
               </p>
               <div className="flex gap-3">
                 <button
-                  onClick={() => setPendingAlcoholCat(null)}
+                  onClick={() => setAccionTrasEdad(null)}
                   className="flex-1 py-2.5 px-4 rounded-xl border border-[#D4D4CC] text-[#555555] font-semibold text-sm hover:bg-[#FAFAF8]"
                 >
                   No, soy menor
@@ -2997,8 +3100,8 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                   onClick={() => {
                     setAgeVerified(true);
                     try { sessionStorage.setItem('origenes_age_verified', 'true'); } catch {}
-                    setCurrentCat(pendingAlcoholCat);
-                    setPendingAlcoholCat(null);
+                    accionTrasEdad();
+                    setAccionTrasEdad(null);
                   }}
                   className="flex-1 py-2.5 px-4 rounded-xl bg-[#1E3A5F] text-white font-semibold text-sm hover:bg-[#1E3A5F]"
                 >

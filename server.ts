@@ -36,6 +36,15 @@ async function startServer() {
   // Railway / Render / Fly inyectan el puerto por entorno; 3000 en local.
   const PORT = Number(process.env.PORT) || 3000;
 
+  // Railway (como Render, Fly o cualquier PaaS) sirve la app detras de su
+  // proxy. Sin esto, req.ip es SIEMPRE la del proxy: express-rate-limit mete a
+  // todos los clientes, al admin y a la tarea programada en un solo balde, y el
+  // techo de 100 req/min se agota entre todos juntos. Con 1 se confia en el
+  // primer salto nada mas (el proxy de Railway), que es lo correcto: confiar en
+  // toda la cadena dejaria que cualquiera falsee su IP con X-Forwarded-For y
+  // esquive el limite.
+  app.set('trust proxy', 1);
+
   // ── Seguridad y performance ─────────────────────────────────────────
   const SUPABASE_ORIGIN = 'https://gajoyervuzjgmtepmbxe.supabase.co';
 

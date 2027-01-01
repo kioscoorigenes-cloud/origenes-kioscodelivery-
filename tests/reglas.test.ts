@@ -272,4 +272,62 @@ describe.skipIf(!EMULADOR)('firestore.rules', () => {
       await assertFails(setDoc(doc(anonimo(), 'settings/delivery'), { precioBase: 1 }));
     });
   });
+
+  describe('cupones', () => {
+    const CUPON = { type: 'discount', value: 0.15, active: true };
+
+    it('el cliente puede canjear un cupón si sabe el código', async () => {
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), 'coupons/BIENVENIDO'), CUPON);
+      });
+      await assertSucceeds(getDoc(doc(anonimo(), 'coupons/BIENVENIDO')));
+    });
+
+    it('nadie puede listar los cupones (si no, se los copian todos)', async () => {
+      await assertFails(getDocs(collection(anonimo(), 'coupons')));
+      await assertFails(getDocs(collection(cliente(), 'coupons')));
+    });
+
+    it('el admin sí puede listarlos', async () => {
+      await assertSucceeds(getDocs(collection(admin(), 'coupons')));
+    });
+
+    it('ningún cliente crea ni edita un cupón', async () => {
+      await assertFails(setDoc(doc(anonimo(), 'coupons/TRUCHO'), CUPON));
+      await assertFails(setDoc(doc(cliente(), 'coupons/TRUCHO'), CUPON));
+    });
+
+    it('el admin crea un cupón de descuento y uno de envío gratis', async () => {
+      await assertSucceeds(setDoc(doc(admin(), 'coupons/DESC10'), { type: 'discount', value: 0.1 }));
+      await assertSucceeds(setDoc(doc(admin(), 'coupons/ENVIOGRATIS'), { type: 'shipping_free', value: 0 }));
+    });
+
+    it('rechaza un cupón con un tipo inventado o un valor fuera de rango', async () => {
+      await assertFails(setDoc(doc(admin(), 'coupons/RARO'), { type: 'dos_por_uno', value: 0.5 }));
+      await assertFails(setDoc(doc(admin(), 'coupons/GRATIS'), { type: 'discount', value: 1.5 }));
+      await assertFails(setDoc(doc(admin(), 'coupons/NEG'), { type: 'discount', value: -0.2 }));
+    });
+  });
+
+  describe('contador de números de pedido', () => {
+    // Lo maneja el endpoint con el Admin SDK, que no pasa por las reglas.
+    it('desde el cliente no se lee ni se escribe', async () => {
+      await assertFails(getDoc(doc(anonimo(), 'counters/orders')));
+      await assertFails(getDoc(doc(cliente(), 'counters/orders')));
+      await assertFails(getDoc(doc(admin(), 'counters/orders')));
+      await assertFails(setDoc(doc(anonimo(), 'counters/orders'), { ultimo: 1 }));
+      await assertFails(setDoc(doc(admin(), 'counters/orders'), { ultimo: 99999 }));
+    });
+  });
+
+  describe('favoritos', () => {
+    // La sincronización a Firestore se sacó: los favoritos viven en
+    // localStorage. La colección no tiene regla propia, así que cae en el
+    // catch-all y queda cerrada. Este test avisa si alguien vuelve a escribir
+    // favoritos desde el cliente sin agregar la regla.
+    it('la colección favorites está cerrada', async () => {
+      await assertFails(setDoc(doc(cliente(), 'favorites/user1'), { ids: [1, 2] }));
+      await assertFails(getDoc(doc(cliente(), 'favorites/user1')));
+    });
+  });
 });

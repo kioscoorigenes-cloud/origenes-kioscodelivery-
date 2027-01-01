@@ -85,6 +85,19 @@ async function main() {
     setDoc(doc(db, 'orders', 'rechazado-4'), { ...PEDIDO_PRUEBA, total: -1 }));
   await probar('crear un pedido con cupón del 150%', 'DENY', () =>
     setDoc(doc(db, 'orders', 'rechazado-5'), { ...PEDIDO_PRUEBA, couponCode: 'X', couponPercent: 150, couponDiscountAmount: 0 }));
+  await probar('listar todos los cupones', 'DENY', () => getDocs(collection(db, 'coupons')));
+  await probar('crear un cupón', 'DENY', () =>
+    setDoc(doc(db, 'coupons', 'TRUCHO'), { type: 'discount', value: 0.9 }));
+  await probar('leer el contador de pedidos', 'DENY', () => getDoc(doc(db, 'counters', 'orders')));
+  await probar('escribir el contador de pedidos', 'DENY', () =>
+    setDoc(doc(db, 'counters', 'orders'), { ultimo: 1 }));
+  await probar('escribir favoritos (se sacó la sincronización)', 'DENY', () =>
+    setDoc(doc(db, 'favorites', 'cualquiera'), { ids: [1] }));
+
+  // El canje de cupón por código sí tiene que andar: el cliente escribe el
+  // código en el checkout y la app lee ese documento puntual.
+  console.log('\n-- canje de cupón por código --');
+  await probar('leer UN cupón por su código', 'ALLOW', () => getDoc(doc(db, 'coupons', 'BIENVENIDO')));
 
   if (CON_ESCRITURA) {
     console.log('\n-- camino feliz (ESCRIBE un pedido de prueba) --');

@@ -644,15 +644,17 @@ export default function App() {
       }
     } catch (err) {
       setProducts(previousProductsList);
+      // El volcado con el JSON del producto y el mail de la cuenta era una
+      // ayuda de depuracion de la cacería de permission-denied. El detalle va a
+      // la consola; en pantalla, un aviso corto.
       const e2 = err as { code?: string; message?: string };
       const motivo = e2?.code || e2?.message || String(err);
-      window.alert(
-        'No se pudo guardar el producto.\n\n' +
-        'Motivo real: ' + motivo + '\n' +
-        'Cuenta: ' + (auth.currentUser?.email || 'SIN SESION') + '\n' +
-        'Verificado: ' + (auth.currentUser?.emailVerified ? 'si' : 'NO') +
-        '\nDatos: ' + JSON.stringify(sanitizeProductForWrite(resolvedProd))
-      );
+      console.error('[producto] no se pudo guardar', {
+        motivo,
+        verificado: auth.currentUser?.emailVerified ?? null,
+        datos: sanitizeProductForWrite(resolvedProd),
+      });
+      window.alert('No se pudo guardar el producto (' + motivo + '). Los cambios se deshicieron.');
       try { handleFirestoreError(err, OperationType.WRITE, `products/${resolvedProd.id}`); } catch (e) { console.error(e); }
     }
   };
