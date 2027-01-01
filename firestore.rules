@@ -156,6 +156,14 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Contador de numeros de pedido. Lo maneja SOLO el servidor con el Admin
+    // SDK (POST /api/store/reservar-numero-pedido), que no pasa por las reglas.
+    // Desde el cliente no se lee ni se escribe: si un cliente pudiera tocarlo,
+    // volveriamos a tener numeros repetidos.
+    match /counters/{counterId} {
+      allow read, write: if false;
+    }
+
     match /banners/{bannerId} {
       allow read: if true;
       allow write: if isAdmin();

@@ -1699,7 +1699,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                   setSearchHistory([]);
                   localStorage.removeItem('origenes_search_history');
                 }}
-                className="text-[8.5px] font-black text-white/900 hover:text-[#1E3A5F] uppercase tracking-wider pl-1 py-0.5 cursor-pointer shrink-0 whitespace-nowrap active:scale-95 focus:outline-none"
+                className="text-[8.5px] font-black text-[#8B8B80] hover:text-[#1E3A5F] uppercase tracking-wider pl-1 py-0.5 cursor-pointer shrink-0 whitespace-nowrap active:scale-95 focus:outline-none"
                 title="Limpiar todo el historial de búsquedas"
               >
                 Limpiar todo
@@ -1875,7 +1875,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
               <div>
                 <div className="flex items-center justify-between px-1 mb-2">
                   <h3 className="text-sm font-extrabold tracking-tight text-[#1A1A1A] flex items-center gap-1">
-                    <Star size={14} className="text-white/900 fill-[#1E3A5F]" />
+                    <Star size={14} className="text-[#8B8B80] fill-[#1E3A5F]" />
                     🔥 Ofertas
                   </h3>
                   <button onClick={() => setCurrentTab('catalog')} className="text-xs font-bold text-[#1E3A5F] hover:underline">
@@ -1951,7 +1951,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
               {/* FRESH NEW INFLOWS */}
               <div>
                 <h3 className="text-sm font-extrabold tracking-tight text-[#1A1A1A] flex items-center gap-1 mb-2 px-1">
-                  <Sparkles size={14} className="text-white/900 fill-[#1E3A5F]" />
+                  <Sparkles size={14} className="text-[#8B8B80] fill-[#1E3A5F]" />
                   Novedades recién llegadas
                 </h3>
                 <div className="bg-white rounded-xl border border-[#E8E8E0] shadow-sm divide-y divide-[#F0F0E8] overflow-hidden">
@@ -2104,7 +2104,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                       : 'bg-white border-[#E8E8E0] hover:border-[#1E3A5F]/30 hover:text-[#1E3A5F] text-[#555555]'
                   }`}
                 >
-                  <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="currentColor" className={currentCat === 'favorites' ? 'text-white' : 'text-white/900'}><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+                  <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="currentColor" className={currentCat === 'favorites' ? 'text-white' : 'text-[#8B8B80]'}><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
                   Mis Favoritos ({favorites.length})
                 </button>
                 {CATS.filter(c => !HIDDEN_CATS.has(c.id)).map((c) => (
@@ -2138,7 +2138,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
               {!isAdminMode && (
                 <div className="p-3 bg-[#F5F5F0] border-b border-[#E8E8E0] text-xs flex items-center justify-between">
                 <span className="text-[#8B8B80] font-semibold flex items-center gap-1">
-                  <MapPin size={13} className="text-white/900" />
+                  <MapPin size={13} className="text-[#8B8B80]" />
                   Modo de entrega seleccionado: 
                 </span>
                 <div className="bg-white rounded-lg p-0.5 border border-[#E8E8E0] flex">
@@ -2261,18 +2261,18 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                               <h4 className="text-sm font-bold text-[#1A1A1A] leading-tight truncate">{p.name}</h4>
                               <button
                                 onClick={(e) => { e.stopPropagation(); toggleFavorite(p.id); }}
-                                className="w-11 h-11 -m-2.5 flex items-center justify-center text-[#8B8B80] hover:text-white/900 active:scale-95 transition-all shrink-0 cursor-pointer"
+                                className="w-11 h-11 -m-2.5 flex items-center justify-center text-[#8B8B80] hover:text-[#1E3A5F] active:scale-95 transition-all shrink-0 cursor-pointer"
                                 aria-label={favorites.includes(p.id) ? `Sacar de favoritos` : `Guardar en favoritos`}
                               >
                                 {favorites.includes(p.id) ? (
-                                  <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" className="text-white/900 animate-pulse"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+                                  <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" className="text-[#8B8B80] animate-pulse"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
                                 ) : (
                                   <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
                                 )}
                               </button>
                             </div>
                             <p className="text-[10.5px] text-[#8B8B80] font-semibold mt-0.5">
-                              {p.brand} {p.orig && <span className="text-[9.5px] text-white/900 font-bold ml-1.5 uppercase bg-[#1E3A5F]/5 px-1 rounded">Oferta</span>}
+                              {p.brand} {p.orig && <span className="text-[9.5px] text-[#8B8B80] font-bold ml-1.5 uppercase bg-[#1E3A5F]/5 px-1 rounded">Oferta</span>}
                             </p>
                             <div className="flex items-center gap-2 mt-1">
                               <span className="text-sm font-extrabold text-[#1A1A1A]">{fmt(p.price)}</span>
@@ -2739,7 +2739,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                                   <h5 className="text-[10.5px] font-black text-[#1A1A1A] line-clamp-2 leading-tight tracking-tight mb-0.5 min-h-[26px]">
                                     {p.name}
                                   </h5>
-                                  <span className="text-[9px] font-bold text-[#8B8B80] uppercase tracking-tight block leading-none mb-1.5 hover:text-white/900 truncate">
+                                  <span className="text-[9px] font-bold text-[#8B8B80] uppercase tracking-tight block leading-none mb-1.5 hover:text-[#8B8B80] truncate">
                                     {p.brand}
                                   </span>
                                 </div>
@@ -2860,7 +2860,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                     <div className="h-px bg-[#1A1A1A] my-1"></div>
                     <div className="flex justify-between items-end">
                       <span className="text-sm font-bold uppercase tracking-wide text-white/70">TOTAL A PAGAR</span>
-                      <span className="text-3xl font-black font-mono tracking-tighter text-white/900">{fmt(finalTotal)}</span>
+                      <span className="text-3xl font-black font-mono tracking-tighter text-white">{fmt(finalTotal)}</span>
                     </div>
 
                     <div className="bg-[#1A1A1A]/50 border border-[#555555]/40 rounded-xl p-3 flex items-start gap-2 mt-1">
@@ -2917,7 +2917,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                     className={`w-full text-white font-black py-4 rounded-2xl shadow-lg text-sm tracking-wide transition-all duration-200 flex items-center justify-center gap-2 ${
                       deliveryMode === 'envio' && subtotal < ENVIO_MINIMO 
                         ? 'bg-[#D4D4CC] border border-[#E8E8E0] cursor-not-allowed text-[#8B8B80] shadow-none' 
-                        : 'bg-[#1E3A5F] hover:bg-[#0F2440] shadow-[#1E3A5F]/20/50 cursor-pointer active:scale-95'
+                        : 'bg-[#1E3A5F] hover:bg-[#0F2440] shadow-[#1E3A5F]/20 cursor-pointer active:scale-95'
                     }`}
                   >
                     <CheckCircle2 size={16} />
@@ -3385,7 +3385,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                 {/* 2. Promo Coupons Quick Input */}
                 <div className="bg-[#FAFAF8] border border-[#E8E8E0] rounded-2xl p-3.5">
                   <h4 className="text-xs font-black text-[#1A1A1A] uppercase tracking-wider mb-2 flex items-center gap-1">
-                    <Sparkles size={12} className="text-white/900" />
+                    <Sparkles size={12} className="text-[#8B8B80]" />
                     Canjear Cupón de Descuento
                   </h4>
                   <label htmlFor="checkout-coupon" className="sr-only">Código de cupón de descuento</label>
@@ -3653,7 +3653,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                     <span className="absolute inset-2 bg-[#1A1A1A] rounded-full flex items-center justify-center text-[10px] font-bold text-[#AAAA9F]">SSL</span>
                   </div>
                   
-                  <span className="text-[10px] font-black text-white/900 uppercase tracking-widest mb-1.5">MÓDULO DE PAGO SEGURO</span>
+                  <span className="text-[10px] font-black text-[#8B8B80] uppercase tracking-widest mb-1.5">MÓDULO DE PAGO SEGURO</span>
                   <h4 id="checkout-modal-wrapper-title" className="text-sm font-extrabold max-w-[240px] leading-snug font-sans transition-all">{paymentStatusText}</h4>
                   
                   <div className="h-px bg-[#1A1A1A] w-2/3 my-4"></div>
@@ -3679,7 +3679,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                 <div className="bg-[#1A1A1A] text-white p-5 text-left border-b border-[#333333] shrink-0">
                   <div className="flex items-center gap-1.5 mb-1">
                     <span className="w-2.5 h-2.5 rounded-full bg-[#1E3A5F] animate-pulse inline-block"></span>
-                    <span className="text-[10px] font-black text-white/900 uppercase tracking-widest">Confirmación de Pedido</span>
+                    <span className="text-[10px] font-black text-[#8B8B80] uppercase tracking-widest">Confirmación de Pedido</span>
                   </div>
                   <h3 className="font-extrabold text-base leading-tight">Datos obligatorios del pedido</h3>
                   <p className="text-[10px] text-[#AAAA9F] mt-1 leading-normal">
@@ -3802,7 +3802,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                 <div className="space-y-1.5">
                   <label htmlFor="checkout-name" className="text-xs font-black text-[#555555] uppercase tracking-wider flex items-center justify-between">
                     <span>Tu nombre completo</span>
-                    <span className="text-white/900 font-bold text-[9px]">*REQ</span>
+                    <span className="text-[#1E3A5F] font-bold text-[9px]">*REQ</span>
                   </label>
                   <input 
                     id="checkout-name"
@@ -3824,7 +3824,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                 <div className="space-y-1.5">
                   <label htmlFor="checkout-phone" className="text-xs font-black text-[#555555] uppercase tracking-wider flex items-center justify-between">
                     <span>Número de Celular</span>
-                    <span className="text-white/900 font-bold text-[9px]">*REQ</span>
+                    <span className="text-[#1E3A5F] font-bold text-[9px]">*REQ</span>
                   </label>
                   <div className="relative">
                     <span className="absolute left-3.5 top-3 text-[#8B8B80] font-bold text-xs">🇦🇷 +54</span>
@@ -3862,7 +3862,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                       <div className={`p-3.5 rounded-xl text-xs font-semibold flex items-start gap-2.5 shadow-sm border ${
                         deliverySchedule.available 
                           ? 'bg-emerald-50/75 border-emerald-200 text-emerald-950' 
-                          : 'bg-[#1E3A5F]/5/75 border-[#1E3A5F]/15 text-[#1E3A5F]'
+                          : 'bg-[#1E3A5F]/5 border-[#1E3A5F]/15 text-[#1E3A5F]'
                       }`}>
                         <Clock className={`w-4 h-4 shrink-0 mt-0.5 ${deliverySchedule.available ? 'text-emerald-600' : 'text-[#1E3A5F] animate-pulse'}`} />
                         <div>
@@ -3889,7 +3889,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                     <div className="space-y-3 bg-[#FAFAF8] border border-[#E8E8E0] p-3 rounded-xl animate-fade-in">
                       <div className="flex items-center justify-between border-b border-[#F0F0E8] pb-1.5 mb-1">
                         <span className="text-[11px] font-black text-[#1A1A1A] uppercase tracking-wider">Dirección de Despacho</span>
-                        <span className="text-white/900 font-bold text-[9px]">*MANDATORIO</span>
+                        <span className="text-[#1E3A5F] font-bold text-[9px]">*MANDATORIO</span>
                       </div>
 
                       {/* Zona de Envío - Dropdown Select */}
@@ -3952,8 +3952,8 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
 
                       {/* Live Generated Summary */}
                       {customerLocation && (
-                        <div className="bg-[#1E3A5F]/5/50 p-2 border border-[#1E3A5F]/15 rounded-lg text-left">
-                          <span className="text-[8.5px] uppercase font-bold text-white/900 block mb-0.5 leading-none">📍 Dirección que se Registrará</span>
+                        <div className="bg-[#1E3A5F]/5 p-2 border border-[#1E3A5F]/15 rounded-lg text-left">
+                          <span className="text-[8.5px] uppercase font-bold text-[#8B8B80] block mb-0.5 leading-none">📍 Dirección que se Registrará</span>
                           <p className="text-[11px] font-bold text-[#1A1A1A] leading-relaxed font-sans">{customerLocation}</p>
                         </div>
                       )}
@@ -4047,7 +4047,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                                 {fmt(Number(cashAmountPaidWith) - finalTotal)}
                               </span>
                             ) : (
-                              <span className="font-bold text-white/900 text-[10px]">
+                              <span className="font-bold text-[#8B8B80] text-[10px]">
                                 Debe ser igual o mayor a {fmt(finalTotal)}
                               </span>
                             )}
@@ -4785,7 +4785,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
               </div>
 
               <div className="p-5 flex flex-col gap-4 font-sans text-left pb-8">
-                <div className="flex gap-3.5 items-center bg-[#1E3A5F]/5/50 p-4 rounded-2xl border border-[#1E3A5F]/15/40 animate-fade-in">
+                <div className="flex gap-3.5 items-center bg-[#1E3A5F]/5 p-4 rounded-2xl border border-[#1E3A5F]/15 animate-fade-in">
                   <div className="bg-white p-1 rounded-xl shadow-sm shrink-0 w-12 h-12 flex items-center justify-center border border-[#F0F0E8]">
                     <img src={origenesLogo} alt="Orígenes Logo" className="w-full h-full object-contain" referrerPolicy="no-referrer" />
                   </div>

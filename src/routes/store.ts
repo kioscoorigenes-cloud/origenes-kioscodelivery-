@@ -12,8 +12,56 @@ const cronLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// El cliente pide un numero de pedido antes de guardarlo. Es publico (lo llama
+// cualquiera que compra), asi que se limita por IP: lo peor que puede hacer un
+// abusador es quemar numeros y dejar huecos en la numeracion.
+const numeroLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 20,
+  message: { error: "Demasiados pedidos seguidos. Esperá un minuto." },
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+});
+
+/** Primer numero de pedido si el contador todavia no existe. */
+const PRIMER_NUMERO = 1000;
+
 export function storeRoutes(): Router {
   const router = Router();
+
+  // ==========================================
+  // NUMERO DE PEDIDO — CONTADOR ATOMICO
+  // ==========================================
+  // Antes el numero salia de max(orders)+1 calculado EN EL CLIENTE. Como la
+  // regla `list` de orders es solo para el admin, cada cliente veia unicamente
+  // sus propios pedidos (los de su localStorage): el primer pedido de cualquier
+  // persona nueva era el #1000, y dos clientes del mismo dia se llevaban el
+  // mismo numero.
+  //
+  // Ahora sale de una transaccion sobre counters/orders con el Admin SDK. La
+  // transaccion serializa los pedidos simultaneos, y la coleccion counters no
+  // se puede escribir desde ningun cliente (ver firestore.rules).
+  router.post("/reservar-numero-pedido", numeroLimiter, async (_req, res) => {
+    const adminDb = getAdminFirestore();
+    if (!adminDb) {
+      return res.status(503).json({ error: "Numerador no disponible: falta configurar el servidor." });
+    }
+    try {
+      const ref = adminDb.collection("counters").doc("orders");
+      const numero = await adminDb.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        const actual = snap.exists ? (snap.data() as { ultimo?: unknown }).ultimo : undefined;
+        const base = typeof actual === "number" && Number.isFinite(actual) ? actual : PRIMER_NUMERO - 1;
+        const siguiente = base + 1;
+        tx.set(ref, { ultimo: siguiente, actualizadoEn: new Date().toISOString() }, { merge: true });
+        return siguiente;
+      });
+      return res.json({ numero });
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return res.status(500).json({ error: "No se pudo reservar el número de pedido: " + msg });
+    }
+  });
 
   // El envio gratis por "primer pedido del dia" se reemplazo por el descuento
   // del taximetro (settings/delivery.descuentoEnvioPct). Los cupones de envio

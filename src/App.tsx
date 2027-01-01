@@ -361,20 +361,19 @@ export default function App() {
         if (!HIDDEN_CATS.has(p.cat)) fetchedProds.push(p);
       });
 
+      // Antes, si esta consulta volvia vacia Y habia un admin logueado, se
+      // escribian los DEFAULT_PRODUCTS sobre Firestore con setDoc: pisaba
+      // nombres, fotos y precios reales. La condicion no era "la coleccion esta
+      // vacia" sino "la consulta no trajo nada", que tambien pasa si un indice
+      // falla o si un filtro nuevo vacia la primera pagina. Eliminado: nada del
+      // cliente escribe en masa sobre products.
       if (reset && currentCatVal === 'all' && fetchedProds.length === 0) {
-        const isAdminUser = isAdminRef.current;
-        if (isAdminUser) {
-          await seedDefaultProductsSecurely();
-          fetchLock.current = false;
-          return loadProducts(true, 'all');
-        } else {
-          const localProds = readLocalProducts();
-          setProducts(localProds ? healProductList(localProds) : DEFAULT_PRODUCTS);
-          setHasMore(false);
-          setProductsStatus('ready');
-          fetchLock.current = false;
-          return;
-        }
+        const localProds = readLocalProducts();
+        if (localProds) setProducts(healProductList(localProds));
+        setHasMore(false);
+        setProductsStatus('ready');
+        fetchLock.current = false;
+        return;
       }
 
       const lastDoc = snapshot.docs[snapshot.docs.length - 1] || null;
@@ -397,11 +396,14 @@ export default function App() {
     } catch (error: any) {
       console.warn("Error fetching paginated products:", error);
       if (reset) {
+        // Lo ultimo que se vio, si hay. NO se muestran los DEFAULT_PRODUCTS:
+        // son productos de ejemplo con precios que el kiosco no vende, y el
+        // cliente no tiene como saber que no son reales.
         const localProds = readLocalProducts();
-        setProducts(localProds ? healProductList(localProds) : DEFAULT_PRODUCTS);
+        if (localProds) setProducts(healProductList(localProds));
         setHasMore(false);
       }
-      setProductsStatus('ready');
+      setProductsStatus(readLocalProducts() ? 'ready' : 'error');
     } finally {
       fetchLock.current = false;
     }
@@ -622,17 +624,6 @@ export default function App() {
       unsubSyncState();
     };
   }, []);
-
-  const seedDefaultProductsSecurely = async () => {
-    try {
-      for (const p of DEFAULT_PRODUCTS) {
-        const productWithLower = { ...p, name_lower: p.name.trim().toLowerCase() };
-        await setDoc(doc(db, 'products', p.id.toString()), productWithLower);
-      }
-    } catch (err) {
-      console.info("Pre-seeding default items requires login as administrator.");
-    }
-  };
 
   const handleUpdateProduct = async (updatedProd: Product) => {
     const finalImage = updatedProd.image?.trim() || getFallbackStoreImage(updatedProd.name, updatedProd.brand, updatedProd.cat);
@@ -864,7 +855,28 @@ export default function App() {
     paymentMethod?: string,
     paymentStatus?: string
   ): Promise<ResultadoPedido> => {
-    const nextId = orders.length ? Math.max(...orders.map(o => o.id)) + 1 : 1000;
+    // El numero sale del contador atomico del servidor, NUNCA de max(orders)+1:
+    // el cliente solo ve sus propios pedidos (la regla `list` es del admin), asi
+    // que ese calculo le daba #1000 a toda persona nueva y repetia numeros entre
+    // clientes distintos.
+    let nextId: number;
+    try {
+      const resNum = await conTiempoLimite(
+        fetch('/api/store/reservar-numero-pedido', { method: 'POST' }),
+        15000,
+        'El numerador de pedidos no respondió.'
+      );
+      if (!resNum.ok) throw new Error('El numerador respondió ' + resNum.status);
+      const { numero } = await resNum.json() as { numero?: unknown };
+      if (typeof numero !== 'number' || !Number.isFinite(numero)) {
+        throw new Error('El numerador devolvió un número inválido.');
+      }
+      nextId = numero;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[pedido] no se pudo reservar el número:', msg);
+      return { ok: false, error: 'No se pudo reservar el número de pedido: ' + msg };
+    }
 
     // Un pedido programado para el día siguiente entra como 'pending_confirmation':
     // es lo que el panel muestra como "Envío Mañana". Antes se forzaba 'pendiente'
