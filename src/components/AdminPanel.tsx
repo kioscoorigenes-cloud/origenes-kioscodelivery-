@@ -1,6 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import * as XLSX from 'xlsx';
 import { 
   Lock, TrendingUp, DollarSign, Package, AlertTriangle, 
   Trash2, Plus, Edit, Download, Upload, LogOut, Check, X, 
@@ -1961,7 +1960,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return found ? found.id : 'kiosco';
     };
 
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
       const data = e.target?.result as ArrayBuffer;
       if (!data) return;
 
@@ -1973,6 +1972,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         const isXlsx = uint8.length > 4 && uint8[0] === 80 && uint8[1] === 75;
 
         if (isXlsx) {
+          // xlsx pesa ~430 KB y solo hace falta cuando el admin importa un
+          // Excel de verdad: se carga en el momento, no en el bundle.
+          const XLSX = await import('xlsx');
           const workbook = XLSX.read(data, { type: 'array' });
           const firstSheetName = workbook.SheetNames[0];
           const worksheet = workbook.Sheets[firstSheetName];

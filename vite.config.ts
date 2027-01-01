@@ -15,6 +15,12 @@ export default defineConfig(() => {
         manifest: false, // we already have our own custom manifest.json in /public
         workbox: {
           globPatterns: ['**/*.{js,css,html,png,jpg,jpeg,gif,svg,ico,json,webmanifest}'],
+          // xlsx (~430 KB) se carga con import() dinámico y SOLO cuando el admin
+          // importa un Excel de verdad. Precachearlo obligaría a cada cliente de
+          // la tienda a bajarlo sin usarlo nunca. No vuelve el bug del panel en
+          // blanco: el que tiene que estar en el precache es el chunk de
+          // AdminPanel (al que apunta el index.html), y ése sigue adentro.
+          globIgnores: ['**/xlsx-*.js'],
           // El chunk del admin TIENE que entrar al precache junto al index.html:
           // si se excluye, tras cada deploy el index.html cacheado apunta a un hash
           // de AdminPanel que ya no existe en el server, el 404 devuelve HTML y el
