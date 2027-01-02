@@ -45,14 +45,14 @@ describe('calcularEnvio — los cuatro casos que pidió el kiosco', () => {
 });
 
 describe('calcularEnvio — descuento por compra grande', () => {
-  it('sin pasar el umbral no hay descuento', () => {
-    const c = calcularEnvio(2.3, 20000, cfg);
+  it('abajo del umbral no hay descuento', () => {
+    const c = calcularEnvio(2.3, 19999, cfg);
     expect(c.descuento).toBe(0);
     expect(c.descuentoPct).toBe(0);
     expect(c.total).toBe(5300);
   });
 
-  it('pasando el umbral descuenta 20% sobre base + metros', () => {
+  it('desde el umbral descuenta 20% sobre base + metros', () => {
     const c = calcularEnvio(2.3, 20001, cfg);
     expect(c.bruto).toBe(5300);
     expect(c.descuentoPct).toBe(20);
@@ -66,9 +66,19 @@ describe('calcularEnvio — descuento por compra grande', () => {
     expect(c.total).toBe(3200);
   });
 
-  it('el umbral es estricto: justo 20.000 no alcanza', () => {
-    expect(calcularEnvio(1, 20000, cfg).total).toBe(4000);
+  // El kiosco lo pidio como "a partir de" $20.000, no "mas de": el borde
+  // exacto entra. Antes un pedido de justo $20.000 se quedaba sin descuento.
+  it('el umbral entra: justo 20.000 YA lleva descuento', () => {
+    expect(calcularEnvio(1, 19999, cfg).total).toBe(4000);   // un peso menos: sin descuento
+    expect(calcularEnvio(1, 20000, cfg).total).toBe(3200);   // justo: con descuento
     expect(calcularEnvio(1, 20000.5, cfg).total).toBe(3200);
+    expect(calcularEnvio(1, 20001, cfg).total).toBe(3200);
+  });
+
+  it('el borde respeta el umbral que este configurado, no el 20.000 fijo', () => {
+    const otro: ConfigEnvio = { ...cfg, umbralDescuento: 35000 };
+    expect(calcularEnvio(1, 34999, otro).descuentoPct).toBe(0);
+    expect(calcularEnvio(1, 35000, otro).descuentoPct).toBe(20);
   });
 
   it('el descuento se redondea al peso', () => {

@@ -72,8 +72,11 @@ export function recalcularTotales(
   const shippingBruto = esEnvio ? Math.max(0, Math.round(brutoGuardado)) : 0;
 
   const envioGratis = tieneCuponEnvioGratis(o);
+  // >= y no >, igual que calcularEnvio: el descuento es "a partir de" el
+  // umbral. Si las dos cuentas no coinciden, editar un pedido de exactamente
+  // $20.000 le cambiaba el envio al cliente.
   const aplicaDescuento =
-    esEnvio && !envioGratis && cfg.descuentoEnvioPct > 0 && subtotal > cfg.umbralDescuento;
+    esEnvio && !envioGratis && cfg.descuentoEnvioPct > 0 && subtotal >= cfg.umbralDescuento;
   const shippingDescuento = aplicaDescuento
     ? Math.round((shippingBruto * cfg.descuentoEnvioPct) / 100)
     : 0;

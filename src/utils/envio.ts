@@ -108,8 +108,10 @@ export function calcularEnvio(
 
   // El descuento se aplica sobre el envío completo (base + metros), no sólo
   // sobre la base.
+  // "A partir de" el umbral, o sea >= y no >: un pedido de exactamente $20.000
+  // tiene que llevar el descuento. Antes quedaba afuera por un peso.
   const aplicaDescuento =
-    cfg.descuentoEnvioPct > 0 && subtotal > cfg.umbralDescuento;
+    cfg.descuentoEnvioPct > 0 && subtotal >= cfg.umbralDescuento;
   const descuentoPct = aplicaDescuento ? cfg.descuentoEnvioPct : 0;
   const descuento = aplicaDescuento ? Math.round((bruto * cfg.descuentoEnvioPct) / 100) : 0;
 

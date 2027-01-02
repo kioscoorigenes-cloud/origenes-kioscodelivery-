@@ -81,6 +81,20 @@ describe('recalcularTotales', () => {
     expect(t.total).toBe(9300);
   });
 
+  // Las dos cuentas del envio (calcularEnvio en el checkout y recalcularTotales
+  // en el panel) tienen que coincidir en el borde, o editar un pedido de justo
+  // $20.000 le cambiaria el envio al cliente sin motivo.
+  it('el borde del umbral coincide con el del checkout: 20.000 lleva descuento', () => {
+    const justo = recalcularTotales(pedido(), [item(1, 'COMBO', 1, 20000)], cfg);
+    expect(justo.subtotal).toBe(20000);
+    expect(justo.shippingDescuento).toBe(1060);
+    expect(justo.shipping).toBe(4240);
+
+    const unoMenos = recalcularTotales(pedido(), [item(1, 'COMBO', 1, 19999)], cfg);
+    expect(unoMenos.shippingDescuento).toBe(0);
+    expect(unoMenos.shipping).toBe(5300);
+  });
+
   it('un pedido de retiro no paga envío aunque se edite', () => {
     const o = pedido({ delivery: 'retiro', shipping: 0, shippingBruto: 0, total: 10500 });
     const t = recalcularTotales(o, [item(1, 'FERNET', 1, 30000)], cfg);
@@ -102,8 +116,10 @@ describe('recalcularTotales', () => {
     const t = recalcularTotales(o, [item(1, 'COCA 2,25L', 5, 4000)], cfg);
     expect(t.subtotal).toBe(20000);
     expect(t.couponDiscountAmount).toBe(2000);
-    expect(t.shippingDescuento).toBe(0); // 20.000 no supera el umbral
-    expect(t.total).toBe(23300);
+    // 20.000 alcanza el umbral, asi que el envio tambien lleva su 20%: el
+    // cupon del subtotal y el descuento del envio se suman, no se pisan.
+    expect(t.shippingDescuento).toBe(1060);
+    expect(t.total).toBe(22240); // 20.000 - 2.000 + 4.240
   });
 
   it('un pedido viejo sin shippingBruto usa el envío que se cobró', () => {

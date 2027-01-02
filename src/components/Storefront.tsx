@@ -1432,7 +1432,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
       return;
     }
     if (deliveryMode === 'envio' && !addressStreet.trim()) {
-      setFormError('Por favor, ingresá la dirección exacta de despacho (Ubicación obligatoria para Lo retiras o va).');
+      setFormError('Por favor, ingresá la dirección exacta de despacho (Ubicación obligatoria para Lo buscás o va).');
       return;
     }
 
@@ -1868,7 +1868,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
               <div className="relative h-44 rounded-2xl overflow-hidden shadow-md text-white bg-gradient-to-tr from-[#1E3A5F] via-[#2D5A8A] to-[#4A7AB5]">
                 <div className="absolute inset-0 bg-gradient-to-tr from-[#0F1A2E] via-[#1E3A5F] to-[#2D5A8A] p-5 flex flex-col justify-end">
                       <h4 className="text-xl font-extrabold leading-tight text-white">
-                        ¿Retirás en el local o preferís que te lo llevemos con Lo retiras o va?
+                        ¿Retirás en el local o preferís que te lo llevemos con Lo buscás o va?
                       </h4>
                       <p className="text-xs text-white/70 mt-1 mb-2">
                         Pedí de forma online por la app y retirá sin hacer filas ni esperar.
@@ -1894,7 +1894,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                 </span>
               </div>
 
-              {/* SERVICE CARD SELECTOR - WITH PEDIDOS VA BRANDING */}
+              {/* SERVICE CARD SELECTOR - WITH LO BUSCÁS O VA BRANDING */}
               <div className="grid grid-cols-2 gap-3">
                 {/* LOCAL RETIRO CARD */}
                 <div 
@@ -1911,7 +1911,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                   </span>
                 </div>
 
-                {/* PEDIDOS VA DELIVERY CARD - BRANDED WITH RED BACKGROUND AND WHITE 'P' */}
+                {/* LO BUSCÁS O VA DELIVERY CARD - BRANDED WITH RED BACKGROUND AND WHITE 'P' */}
                 <div 
                   onClick={() => { setDeliveryMode('envio'); setCurrentTab('catalog'); }}
                   className="bg-[#1E3A5F] text-white p-3.5 rounded-xl shadow-md flex flex-col justify-between hover:bg-[#1E3A5F] cursor-pointer transition-all duration-200 relative overflow-hidden"
@@ -1926,7 +1926,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                       <span className="bg-white text-[#1E3A5F] font-extrabold text-xs w-5 h-5 rounded flex items-center justify-center shadow-inner">
                         P
                       </span>
-                      <span className="text-[10px] font-black tracking-widest text-white/80 uppercase">LO RETIRAS O VA</span>
+                      <span className="text-[10px] font-black tracking-widest text-white/80 uppercase">LO BUSCÁS O VA</span>
                     </div>
                     <h5 className="text-[13px] font-black mt-2 leading-none">🏍️ Envío a domicilio</h5>
                     <p className="text-[10px] text-white/80 mt-1 leading-tight font-medium">Llegamos directo a tu casa en minutos</p>
@@ -2297,7 +2297,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                       deliveryMode === 'envio' ? 'bg-[#1E3A5F] text-white' : 'text-[#555555]'
                     }`}
                   >
-                    Lo retiras o va 🛵
+                    Lo buscás o va 🛵
                   </button>
                 </div>
               </div>
@@ -2914,7 +2914,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                     </div>
                   )}
 
-                  {/* SHIPPING MODE SELECTOR - PEDIDOS VA DISPLAY */}
+                  {/* SHIPPING MODE SELECTOR - LO BUSCÁS O VA DISPLAY */}
                   <div className="bg-white rounded-2xl border border-[#E8E8E0] p-4.5 shadow-sm text-left">
                     <h5 className="text-[11px] font-black text-[#8B8B80] uppercase tracking-widest leading-none mb-3">
                       Seleccioná método de despacho:
@@ -2934,7 +2934,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                         🏪 RETIRO LOCAL
                       </button>
 
-                      {/* Lo retiras o va red styled */}
+                      {/* Lo buscás o va red styled */}
                       <button 
                         onClick={() => setDeliveryMode('envio')}
                         className={`py-2.5 text-xs font-black rounded-lg transition-all flex items-center justify-center gap-1.5 ${
@@ -2944,7 +2944,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                         }`}
                       >
                         <span className="bg-white/20 text-white px-1 rounded text-[9px] font-black">P</span>
-                        LO RETIRAS O VA
+                        LO BUSCÁS O VA
                       </button>
                     </div>
                   </div>
@@ -3875,7 +3875,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                       <div className="border-t border-[#E8E8E0]/50 pt-2">
                         <span className="text-[8.5px] font-black text-[#8B8B80] uppercase tracking-wider block mb-0.5">Modalidad</span>
                         <p className="font-bold text-[#1A1A1A] font-sans">
-                          {deliveryMode === 'envio' ? '🛵 Lo retiras o va (Envío a domicilio)' : '🏪 Retiro por local'}
+                          {deliveryMode === 'envio' ? '🛵 Lo buscás o va (Envío a domicilio)' : '🏪 Retiro por local'}
                         </p>
                         {deliveryMode === 'envio' && (
                           <p className="text-[10.5px] text-[#8B8B80] font-semibold mt-0.5 leading-relaxed"><b>Dirección:</b> {customerLocation}</p>
@@ -4346,7 +4346,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                 <div className="flex justify-between items-center py-2 text-xs flex-wrap gap-1">
                   <span className="text-[#8B8B80] font-bold uppercase">Modalidad</span>
                   <span className="font-extrabold text-[#1A1A1A]">
-                    {liveOrder.delivery === 'envio' ? '🛵 Delivery (Lo retiras o va)' : '🏪 Retiro por local'}
+                    {liveOrder.delivery === 'envio' ? '🛵 Delivery (Lo buscás o va)' : '🏪 Retiro por local'}
                   </span>
                 </div>
                 {liveOrder.customerLocation && (

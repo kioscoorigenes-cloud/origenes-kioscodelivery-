@@ -66,7 +66,7 @@ export function ConfigEnvioCard({ configEnvio, onToast }: { configEnvio: Cfg; on
         </h4>
         <p className="text-[11px] text-slate-500 leading-relaxed mt-1">
           Una base cubre los primeros km; de ahí en más se cobra por cada tramo empezado.
-          Si el pedido supera la compra mínima, el envío lleva descuento.
+          Desde la compra mínima en adelante, el envío lleva descuento.
         </p>
       </div>
 
