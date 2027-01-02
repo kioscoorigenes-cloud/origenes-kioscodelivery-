@@ -34,6 +34,24 @@ export interface Product {
   manualPriceOverrideAt?: string;
   /** Códigos de StarPOS descartados a mano como posibles duplicados */
   duplicadosDescartados?: string[];
+  /**
+   * Conteo hecho desde la app para un producto con stock negativo en StarPOS.
+   * Mientras exista, el sync usa esta cantidad menos lo vendido por el POS
+   * después de `fecha`. Se borra solo cuando StarPOS vuelve a dar un número
+   * usable. No confundir con `manualStockOverride`, que exime al producto del
+   * sync para siempre.
+   */
+  conteoApp?: ConteoAppProducto;
+}
+
+/** El conteo de góndola guardado en un producto. */
+export interface ConteoAppProducto {
+  /** Unidades contadas. Entero >= 0. */
+  cantidad: number;
+  /** Cuándo se contó, ISO. */
+  fecha: string;
+  /** Email del admin que contó. */
+  admin: string;
 }
 
 export interface OrderItem {

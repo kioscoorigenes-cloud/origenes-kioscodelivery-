@@ -4,6 +4,7 @@ import { db } from '../firebase';
 import { BarcodeCapture } from './BarcodeCapture';
 import { CampoCodigoBarras } from './CampoCodigoBarras';
 import { EscaneoRapido } from './EscaneoRapido';
+import { ConteoRapido } from './ConteoRapido';
 import { ConfirmarCodigoStarPOS } from './ConfirmarCodigoStarPOS';
 import { authedFetch } from '../utils/authedFetch';
 
@@ -47,12 +48,26 @@ interface StockNegativo {
   duplicados?: DuplicadoStock[];
 }
 
+/** Producto con stock negativo en StarPOS que ya se contó desde la app. */
+interface Contado {
+  id: string;
+  name: string;
+  barcode: string;
+  unitsStarpos: number;
+  contado: number;
+  vendidasDesdeConteo: number;
+  stockDespues: number;
+  fecha: string;
+}
+
 interface Revision {
   actualizadoEn?: string;
   sinBarcode?: SinBarcode[];
   sinBarcodeTotal?: number;
   stockNegativo?: StockNegativo[];
   stockNegativoTotal?: number;
+  contados?: Contado[];
+  contadosTotal?: number;
 }
 
 const fmt = (n: number) => '$' + Math.round(n).toLocaleString('es-AR');
@@ -88,6 +103,52 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
   const [descartesLocales, setDescartesLocales] = useState<Record<string, boolean>>({});
   const [viendoDescartadas, setViendoDescartadas] = useState<Record<string, boolean>>({});
   const [descartando, setDescartando] = useState<string | null>(null);
+  // Conteo desde la app para los de stock negativo: el modo con pistola/camara
+  // y el conteo suelto de un producto de la lista.
+  const [contandoRapido, setContandoRapido] = useState(false);
+  /** id del producto cuyo campo "¿cuantos hay?" esta abierto. */
+  const [contando, setContando] = useState<string | null>(null);
+  const [cantidadConteo, setCantidadConteo] = useState('');
+  const [guardandoConteo, setGuardandoConteo] = useState(false);
+  /** Conteos guardados en esta pantalla, para marcarlos sin esperar al sync. */
+  const [conteosLocales, setConteosLocales] = useState<Record<string, number>>({});
+
+  /** Guarda el conteo de un producto de la lista de negativos. */
+  const guardarConteo = async (n: StockNegativo) => {
+    if (!n.id) return;
+    // Un campo vacio NO es 0: apagaria el producto sin querer.
+    if (cantidadConteo.trim() === '') {
+      onToast?.('Poné cuántas unidades hay.');
+      return;
+    }
+    const cantidad = Number(cantidadConteo);
+    if (!Number.isFinite(cantidad) || cantidad < 0) {
+      onToast?.('La cantidad tiene que ser 0 o más.');
+      return;
+    }
+    setGuardandoConteo(true);
+    try {
+      const r = await authedFetch('/api/starpos/conteo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: n.id, cantidad: Math.floor(cantidad) }),
+      });
+      const d = await r.json();
+      if (!d.success) throw new Error(d.error || 'No se pudo guardar el conteo.');
+      setConteosLocales(c => ({ ...c, [n.id as string]: d.cantidad }));
+      setContando(null);
+      setCantidadConteo('');
+      onToast?.(
+        d.inStock
+          ? `✓ ${n.name}: ${d.cantidad} u. — ya se muestra en la tienda.`
+          : `✓ ${n.name}: ${d.cantidad} u. — queda oculto, no alcanza para ofrecerlo.`
+      );
+    } catch (e: unknown) {
+      onToast?.(e instanceof Error ? e.message : 'No se pudo guardar el conteo.');
+    } finally {
+      setGuardandoConteo(false);
+    }
+  };
 
   /** "No es este": ese codigo de StarPOS no es el mismo producto. */
   const descartarDuplicado = async (n: StockNegativo, barcode: string, deshacer = false) => {
@@ -221,6 +282,7 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
   const TOPE_VISIBLE = 25;
   const sinBarcodeVisibles = verTodosSinBarcode ? sinBarcode : sinBarcode.slice(0, TOPE_VISIBLE);
   const negativosVisibles = verTodosNegativos ? negativos : negativos.slice(0, TOPE_VISIBLE);
+  const contados = rev?.contados ?? [];
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-4 shadow-xs">
@@ -438,9 +500,54 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
             Stock negativo en StarPOS {totalNegativos > 0 && <span className="text-amber-600">({totalNegativos})</span>}
           </h5>
           <p className="text-[10px] text-slate-500 font-semibold leading-relaxed">
-            Corregir la cantidad en StarPOS; el sync lo toma solo.
+            Lo definitivo es corregir la cantidad en StarPOS. Mientras tanto se pueden
+            contar desde acá para poder venderlos.
           </p>
         </div>
+
+        {/* Conteo desde la app: puente hasta que se corrija el POS. */}
+        {(totalNegativos > 0 || contandoRapido) && (
+          contandoRapido ? (
+            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 space-y-3">
+              <ConteoRapido onToast={onToast} />
+              <button
+                type="button"
+                onClick={() => setContandoRapido(false)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[11px] font-black text-slate-600"
+              >
+                Cerrar conteo rápido
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setContandoRapido(true)}
+              className="w-full min-h-[48px] text-sm font-black rounded-xl bg-slate-800 text-white"
+            >
+              🧮 Conteo rápido con pistola
+            </button>
+          )
+        )}
+
+        {/* Ya contados: siguen negativos en StarPOS pero ya se pueden vender. */}
+        {contados.length > 0 && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 space-y-1.5">
+            <p className="text-[10px] font-black text-emerald-800 uppercase tracking-wide">
+              Contados en la app ({rev?.contadosTotal ?? contados.length}) — falta corregir en StarPOS
+            </p>
+            <ul className="space-y-1">
+              {contados.map(c => (
+                <li key={c.id} className="text-[10.5px] font-semibold text-emerald-900 leading-snug">
+                  <span className="font-black">{c.name}</span>: se contaron {c.contado} u.
+                  {c.vendidasDesdeConteo > 0 && ` − ${c.vendidasDesdeConteo} vendidas`}
+                  {' = '}<span className="font-black tabular-nums">{c.stockDespues} u.</span>
+                  <span className="text-emerald-700"> · StarPOS sigue en {c.unitsStarpos}</span>
+                  {fechaCorta(c.fecha) && <span className="text-emerald-600"> · {fechaCorta(c.fecha)}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         {totalNegativos === 0 ? (
           <p className="text-[11px] text-emerald-700 font-bold bg-emerald-50 border border-emerald-100 rounded-lg px-3 py-2">
@@ -462,6 +569,7 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
                 const descartadas = todosDups.filter(estaDescartado);
                 const verDescartadas = viendoDescartadas[n.id || n.barcode] === true;
                 const yaReemplazado = n.id ? reemplazados[n.id] : undefined;
+                const conteoLocal = n.id ? conteosLocales[n.id] : undefined;
                 return (
                   <li key={n.barcode} className="p-2.5 space-y-2">
                     <div className="flex items-center justify-between gap-2">
@@ -490,6 +598,57 @@ export const ProductosParaRevisar: React.FC<{ onToast?: (msg: string) => void }>
                         ✓ Ahora usa el código {yaReemplazado}
                       </p>
                     )}
+
+                    {/* Conteo desde la app: el numero contado pasa a ser el
+                        stock del producto y se puede volver a vender. */}
+                    {n.id && (conteoLocal !== undefined ? (
+                      <p className="text-[10.5px] font-black text-emerald-700">
+                        ✓ Contado en la app: {conteoLocal} u. — falta corregir en StarPOS
+                      </p>
+                    ) : contando === n.id ? (
+                      <div className="flex gap-2 items-center border-t border-slate-100 pt-2">
+                        <label htmlFor={`contar-${n.id}`} className="text-[10px] font-black text-slate-700 uppercase tracking-wide shrink-0">
+                          ¿Cuántos hay?
+                        </label>
+                        <input
+                          id={`contar-${n.id}`}
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          step={1}
+                          autoFocus
+                          value={cantidadConteo}
+                          onChange={e => setCantidadConteo(e.target.value)}
+                          onKeyDown={e => { if (e.key === 'Enter' && !guardandoConteo) guardarConteo(n); }}
+                          placeholder="0"
+                          className="w-20 rounded-lg border-2 border-slate-300 px-2 py-1.5 text-sm font-black text-slate-900 tabular-nums outline-none focus:border-slate-800"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => guardarConteo(n)}
+                          disabled={guardandoConteo}
+                          className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-black text-white disabled:opacity-50"
+                        >
+                          {guardandoConteo ? 'Guardando…' : 'Guardar'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { setContando(null); setCantidadConteo(''); }}
+                          disabled={guardandoConteo}
+                          className="text-[11px] font-black text-slate-400"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => { setContando(n.id as string); setCantidadConteo(''); }}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-black text-slate-700"
+                      >
+                        🧮 Contar
+                      </button>
+                    ))}
 
                     {/* Si no queda ningun candidato vigente, el producto sigue en la
                         lista igual: el stock negativo hay que corregirlo en StarPOS. */}

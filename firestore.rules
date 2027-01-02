@@ -39,6 +39,20 @@ service cloud.firestore {
              (adm.get('addedAt', '') is string && adm.get('addedAt', '').size() <= 100);
     }
     // Schema and Type Verification for Products
+    // El conteo puede no estar (null) o tener las tres claves con su tipo.
+    // Sin fecha el sync no sabe desde cuando descontar ventas, asi que una
+    // fecha vacia no se acepta.
+    function isValidConteoApp(c) {
+      return c == null || (
+        c is map &&
+        c.keys().hasOnly(['cantidad', 'fecha', 'admin']) &&
+        c.get('cantidad', -1) is number && c.get('cantidad', -1) >= 0 &&
+        c.get('fecha', '') is string && c.get('fecha', '').size() > 0 &&
+        c.get('fecha', '').size() <= 30 &&
+        c.get('admin', '') is string && c.get('admin', '').size() <= 200
+      );
+    }
+
     function isValidProduct(p) {
       return p.id is number &&
              p.name is string && p.name.size() > 0 && p.name.size() <= 200 &&
@@ -63,7 +77,13 @@ service cloud.firestore {
              (p.get('taxPct', 0) is number) &&
              // Codigos marcados como "No es este" en los duplicados de stock.
              (p.get('duplicadosDescartados', []) is list) &&
-             p.get('duplicadosDescartados', []).size() <= 50;
+             p.get('duplicadosDescartados', []).size() <= 50 &&
+             // Conteo de gondola para un producto con stock negativo en StarPOS.
+             // Lo escribe el endpoint /api/starpos/conteo con el Admin SDK (que
+             // no pasa por estas reglas), pero el admin tambien reescribe el
+             // producto entero desde el panel: sin esta validacion, ese setDoc
+             // se rechazaria por campo desconocido.
+             isValidConteoApp(p.get('conteoApp', null));
     }
 
      // Whitelist of the only fields an order document may ever contain.

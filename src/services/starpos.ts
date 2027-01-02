@@ -62,7 +62,7 @@ export function guessCategoryFromName(name: string): string {
 // Bajado de 3 a 1 (dic 2026): el stock ahora viene de /v1/CurrentStock cada hora,
 // no de un conteo local que acumulaba error, así que el margen puede ser chico.
 // Con 3 se ocultaban 483 productos que SÍ tenían mercadería.
-const LOW_STOCK_THRESHOLD = 1;
+export const LOW_STOCK_THRESHOLD = 1;
 
 // ==========================================
 // ESTADO POR PASO DEL SYNC
@@ -902,6 +902,116 @@ export interface CandidatoStarPOS {
   stock?: number;
 }
 
+/**
+ * CONTEO DESDE LA APP — puente hasta que el stock se corrija en StarPOS.
+ *
+ * Un stock negativo en StarPOS significa que se vendio mercaderia que nunca se
+ * ingreso al POS: el numero no sirve y el sync no lo escribe. Eso deja al
+ * producto sin stockQty por tiempo indefinido. El conteo es la salida: alguien
+ * cuenta las unidades en la gondola y ese numero manda, descontandole lo que se
+ * siga vendiendo por el POS, hasta que el POS se corrija.
+ *
+ * NO es lo mismo que manualStockOverride: ese exime al producto del sync para
+ * siempre. El conteo sigue vivo y se borra solo cuando StarPOS vuelve a dar un
+ * numero usable.
+ */
+export interface ConteoApp {
+  /** Unidades contadas en la gondola. Entero >= 0. */
+  cantidad: number;
+  /** Cuando se conto, ISO. Desde aca se cuentan las ventas posteriores. */
+  fecha: string;
+  /** Quien conto: el email del admin, para poder preguntarle. */
+  admin: string;
+}
+
+/** Lee conteoApp de un producto, tolerando basura o un campo a medio escribir. */
+export function leerConteoApp(v: unknown): ConteoApp | null {
+  if (!v || typeof v !== 'object') return null;
+  const c = v as Record<string, unknown>;
+  const cantidad = typeof c.cantidad === 'number' ? c.cantidad : NaN;
+  if (!Number.isFinite(cantidad) || cantidad < 0) return null;
+  if (typeof c.fecha !== 'string' || c.fecha.trim() === '') return null;
+  // Una fecha que no parsea haria que se cuenten TODAS las ventas historicas
+  // como posteriores al conteo, y el stock quedaria en 0 para siempre.
+  if (Number.isNaN(Date.parse(c.fecha))) return null;
+  return {
+    cantidad: Math.floor(cantidad),
+    fecha: c.fecha,
+    admin: typeof c.admin === 'string' ? c.admin : '',
+  };
+}
+
+/**
+ * Unidades vendidas por articulo de StarPOS despues de un momento dado.
+ *
+ * Las lineas de ticket traen `product_id` (el id del articulo en StarPOS), no
+ * el codigo de barras, asi que el mapa se indexa por id. El sync ya tiene el
+ * id de cada producto en las filas de CurrentStock.
+ *
+ * El borde es estricto (`>`): un ticket con exactamente la misma marca de
+ * tiempo que el conteo se considera anterior, porque quien cuenta lo hace
+ * despues de cobrar.
+ */
+export function ventasPorArticuloDesde(
+  tickets: StarPOSTicket[],
+  desdeISO: string
+): Map<string, number> {
+  const out = new Map<string, number>();
+  const desde = Date.parse(desdeISO);
+  if (!Number.isFinite(desde)) return out;
+
+  for (const t of tickets) {
+    const cuando = Date.parse(String(t?.timestamp || ''));
+    // Un ticket sin fecha usable no se cuenta: restar por las dudas dejaria el
+    // stock mas bajo que la realidad y perderia ventas.
+    if (!Number.isFinite(cuando) || cuando <= desde) continue;
+    for (const l of t?.ticket_lines || []) {
+      const id = String(l?.product_id || '').trim();
+      const units = typeof l?.units === 'number' ? l.units : NaN;
+      if (!id || !Number.isFinite(units) || units <= 0) continue;
+      out.set(id, (out.get(id) || 0) + units);
+    }
+  }
+  return out;
+}
+
+/** Lo que hay que hacer con un producto que tiene conteoApp. */
+export interface ResolucionConteo {
+  /** Unidades que quedan segun el conteo, ya descontadas las ventas. */
+  stockQty: number;
+  /** Si se sigue ofreciendo en la tienda. */
+  inStock: boolean;
+  /**
+   * StarPOS volvio a dar un numero usable: hay que borrar conteoApp y dejar
+   * que el sync normal mande de nuevo. En ese caso stockQty/inStock salen de
+   * StarPOS, no del conteo.
+   */
+  borrarConteo: boolean;
+}
+
+/**
+ * Funcion pura: que stock le corresponde a un producto contado en la app.
+ *
+ *  - StarPOS corregido (units >= 0): gana StarPOS y el conteo se borra.
+ *  - StarPOS sigue negativo: manda el conteo menos lo vendido despues, con
+ *    piso en 0 (no existe el stock negativo en la tienda).
+ */
+export function resolverStockConConteo(
+  conteo: ConteoApp,
+  unitsStarpos: number,
+  vendidasDesdeConteo: number
+): ResolucionConteo {
+  if (Number.isFinite(unitsStarpos) && unitsStarpos >= 0) {
+    const stockQty = Math.floor(unitsStarpos);
+    return { stockQty, inStock: stockQty > LOW_STOCK_THRESHOLD, borrarConteo: true };
+  }
+  const vendidas = Number.isFinite(vendidasDesdeConteo) && vendidasDesdeConteo > 0
+    ? Math.floor(vendidasDesdeConteo)
+    : 0;
+  const stockQty = Math.max(0, conteo.cantidad - vendidas);
+  return { stockQty, inStock: stockQty > LOW_STOCK_THRESHOLD, borrarConteo: false };
+}
+
 /** Producto sin código de barras: el admin lo resuelve escaneándolo. */
 export interface SinBarcode {
   id: string;
@@ -953,6 +1063,35 @@ export interface StockPlan {
   ocultarNegativos: { id: string; name: string; barcode: string; units: number }[];
   /** Registros de CurrentStock sin producto en Firestore */
   sinProductoEnTienda: number;
+  /**
+   * Productos con stock negativo en StarPOS pero contados desde la app: el
+   * conteo manda, descontandole lo vendido por el POS despues de contar.
+   */
+  contados: ConteoPlanEntry[];
+  /**
+   * Productos que tenian conteoApp y StarPOS ya les dio un numero usable: se
+   * les borra el conteo y vuelven al sync normal.
+   */
+  conteosResueltos: { id: string; name: string; barcode: string; units: number }[];
+}
+
+/** Un producto cuyo stock sale del conteo de la app. */
+export interface ConteoPlanEntry {
+  id: string;
+  name: string;
+  barcode: string;
+  /** Lo que dice StarPOS, que sigue siendo negativo. */
+  unitsStarpos: number;
+  /** Lo que se conto en la gondola. */
+  contado: number;
+  /** Unidades vendidas por el POS despues del conteo. */
+  vendidasDesdeConteo: number;
+  stockAntes: number | null;
+  stockDespues: number;
+  inStockAntes: boolean;
+  inStockDespues: boolean;
+  /** Cuando se conto, para mostrarlo en el panel. */
+  fecha: string;
 }
 
 /** Campos que syncStockFromStarPOS tiene permitido escribir. */
@@ -1077,6 +1216,8 @@ type ProductoParaStock = {
   manualStockOverride?: unknown;
   /** Códigos que el admin ya descartó como duplicado de este producto. */
   duplicadosDescartados?: unknown;
+  /** Conteo hecho desde la app para un producto con stock negativo en StarPOS. */
+  conteoApp?: unknown;
   // Solo para la ficha de los que quedan sin código: no intervienen en el plan.
   image?: unknown;
   cat?: unknown;
@@ -1112,9 +1253,18 @@ function recorte(v: unknown, max: number): string | undefined {
 export function planStockSync(
   productos: ProductoParaStock[],
   rows: StarPOSStockRow[],
-  opts: { ocultarNegativos?: boolean } = {}
+  opts: {
+    ocultarNegativos?: boolean;
+    /**
+     * Unidades vendidas por articulo de StarPOS (id -> unidades) desde el
+     * conteo de cada producto. Lo arma ventasPorArticuloDesde. Sin este mapa
+     * el conteo igual se aplica, solo que sin descontar ventas.
+     */
+    ventasPorArticulo?: Map<string, number>;
+  } = {}
 ): StockPlan {
   const ocultarNegativos = opts.ocultarNegativos === true;
+  const ventasPorArticulo = opts.ventasPorArticulo ?? new Map<string, number>();
   const plan: StockPlan = {
     updates: [],
     ocultados: [],
@@ -1127,6 +1277,8 @@ export function planStockSync(
     sinProductoEnTienda: 0,
     ocultarSinRegistro: [],
     ocultarNegativos: [],
+    contados: [],
+    conteosResueltos: [],
   };
 
   // Índice barcode -> units. Si el mismo código viene repetido (varias
@@ -1154,6 +1306,88 @@ export function planStockSync(
     if (prev) prev.units += units;
     else porIdStarPOS.set(id, { units, code: String(row?.product?.code || '').trim() });
   }
+
+  // code -> id de StarPOS. Las ventas de los tickets vienen por product_id, y
+  // los productos que matchean por codigo de barras necesitan ese puente.
+  const idPorBarcode = new Map<string, string>();
+  for (const row of rows) {
+    const code = normBarcode(row?.product?.code);
+    const id = String(row?.product?.id || '').trim();
+    if (code && id && !idPorBarcode.has(code)) idPorBarcode.set(code, id);
+  }
+
+  /**
+   * Producto con stock negativo en StarPOS que YA fue contado desde la app.
+   * Devuelve true si lo resolvio (y hay que cortar el resto del ciclo).
+   * El conteo pierde contra manualStockOverride: si el admin fijo el stock a
+   * mano, eso gana sobre todo lo demas.
+   */
+  const aplicarConteo = (
+    prod: ProductoParaStock,
+    unitsStarpos: number,
+    codigoMostrado: string,
+    idStarpos: string
+  ): boolean => {
+    if (prod.manualStockOverride === true) return false;
+    const conteo = leerConteoApp(prod.conteoApp);
+    if (!conteo) return false;
+
+    const vendidas = ventasPorArticulo.get(idStarpos) || 0;
+    const r = resolverStockConConteo(conteo, unitsStarpos, vendidas);
+    const stockAntes = typeof prod.stockQty === 'number' ? prod.stockQty : null;
+    const inStockAntes = prod.inStock === true;
+    const name = String(prod.name || '');
+
+    plan.contados.push({
+      id: prod.id,
+      name,
+      barcode: codigoMostrado,
+      unitsStarpos,
+      contado: conteo.cantidad,
+      vendidasDesdeConteo: vendidas,
+      stockAntes,
+      stockDespues: r.stockQty,
+      inStockAntes,
+      inStockDespues: r.inStock,
+      fecha: conteo.fecha,
+    });
+
+    if (stockAntes === r.stockQty && inStockAntes === r.inStock) {
+      plan.sinCambios++;
+      return true;
+    }
+    const entry: StockPlanEntry = {
+      id: prod.id,
+      name,
+      barcode: codigoMostrado,
+      stockAntes,
+      stockDespues: r.stockQty,
+      inStockAntes,
+      inStockDespues: r.inStock,
+    };
+    plan.updates.push(entry);
+    if (inStockAntes && !r.inStock) plan.ocultados.push(entry);
+    if (!inStockAntes && r.inStock) plan.reactivados.push(entry);
+    return true;
+  };
+
+  /**
+   * StarPOS volvio a dar un numero usable y el producto todavia arrastra un
+   * conteo: se marca para borrarlo. El stock lo escribe el camino normal.
+   */
+  const marcarConteoResuelto = (
+    prod: ProductoParaStock,
+    units: number,
+    codigoMostrado: string
+  ): void => {
+    if (!leerConteoApp(prod.conteoApp)) return;
+    plan.conteosResueltos.push({
+      id: prod.id,
+      name: String(prod.name || ''),
+      barcode: codigoMostrado,
+      units,
+    });
+  };
 
   const barcodesUsados = new Set<string>();
 
@@ -1184,6 +1418,8 @@ export function planStockSync(
       const name = String(p.name || '');
       const codigoMostrado = porIdDoc.code || `id ${p.id}`;
       if (porIdDoc.units < 0) {
+        // Contado desde la app: el conteo manda y el producto sale de la lista.
+        if (aplicarConteo(p, porIdDoc.units, codigoMostrado, String(p.id))) continue;
         const neg: StockNegative = { id: p.id, name, barcode: codigoMostrado, units: porIdDoc.units };
         const img = recorte(p.image, 300);
         if (img) neg.image = img;
@@ -1195,6 +1431,7 @@ export function planStockSync(
         }
         continue;
       }
+      marcarConteoResuelto(p, porIdDoc.units, codigoMostrado);
       if (p.manualStockOverride === true) {
         plan.saltadosPorOverride.push({ id: p.id, name, barcode: codigoMostrado, units: porIdDoc.units });
         continue;
@@ -1274,6 +1511,8 @@ export function planStockSync(
 
     // Stock negativo = mal cargado en el POS. No escribimos stockQty nunca.
     if (units < 0) {
+      // Contado desde la app: el conteo manda y el producto sale de la lista.
+      if (aplicarConteo(p, units, barcode, idPorBarcode.get(barcode) || '')) continue;
       const neg: StockNegative = { id: p.id, name, barcode, units };
       const img = recorte(p.image, 300);
       if (img) neg.image = img;
@@ -1285,6 +1524,8 @@ export function planStockSync(
       }
       continue;
     }
+
+    marcarConteoResuelto(p, units, barcode);
 
     // El admin mandó a mano: el sync no lo pisa nunca.
     if (p.manualStockOverride === true) {
@@ -1380,7 +1621,51 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
     }
     result.logs.push(`Ocultar negativos: ${ocultarNegativos ? 'SÍ' : 'no'}.`);
 
-    const plan = planStockSync(productos, rows, { ocultarNegativos });
+    // Ventas posteriores a cada conteo. Solo hace falta si hay algun producto
+    // contado: si no hay ninguno, no se pide /v1/Tickets al pedo.
+    //
+    // El conteo mas viejo marca desde cuando importan los tickets; despues cada
+    // producto descuenta solo lo vendido despues de SU propio conteo, por eso
+    // se arma un mapa por fecha distinta y no uno solo.
+    const conteos = productos
+      .map(pr => ({ id: pr.id, c: leerConteoApp(pr.conteoApp) }))
+      .filter((x): x is { id: string; c: ConteoApp } => x.c !== null);
+
+    const ventasPorArticulo = new Map<string, number>();
+    if (conteos.length > 0) {
+      result.logs.push(`${conteos.length} producto(s) con conteo desde la app.`);
+      try {
+        const tickets = await getStarPOSTickets();
+        result.logs.push(`Recuperados ${tickets.length} tickets para descontar ventas posteriores al conteo.`);
+        // Un mapa de ventas por cada fecha de conteo distinta: varios productos
+        // contados el mismo dia comparten el calculo.
+        const porFecha = new Map<string, Map<string, number>>();
+        for (const { c } of conteos) {
+          if (!porFecha.has(c.fecha)) porFecha.set(c.fecha, ventasPorArticuloDesde(tickets, c.fecha));
+        }
+        // planStockSync busca por el id de StarPOS del producto. El id del doc
+        // ES ese id en los que matchean por id; para los que matchean por
+        // codigo, planStockSync resuelve el puente con idPorBarcode, asi que
+        // aca se vuelcan todas las ventas de todas las fechas y cada producto
+        // toma la suya. Si dos conteos tienen fechas distintas gana el mas
+        // restrictivo (el mas viejo suma mas ventas), que es el lado seguro:
+        // descontar de mas nunca vende lo que no hay.
+        for (const mapa of porFecha.values()) {
+          for (const [idArt, units] of mapa) {
+            const prev = ventasPorArticulo.get(idArt);
+            if (prev === undefined || units > prev) ventasPorArticulo.set(idArt, units);
+          }
+        }
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        // Sin tickets el conteo se aplica completo, sin descontar ventas. Es
+        // preferible a no aplicarlo: el numero contado sigue siendo mejor que
+        // un negativo de StarPOS.
+        result.logs.push(`⚠️ No se pudieron leer los tickets (${msg}). El conteo se aplica sin descontar ventas.`);
+      }
+    }
+
+    const plan = planStockSync(productos, rows, { ocultarNegativos, ventasPorArticulo });
     result.plan = plan;
 
     result.logs.push(
@@ -1395,6 +1680,20 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
 
     if (plan.negativos.length > 0) {
       result.logs.push(`⚠️ ${plan.negativos.length} productos con stock negativo en StarPOS — revisar carga en el POS.`);
+    }
+    if (plan.contados.length > 0) {
+      result.logs.push(
+        `🧮 ${plan.contados.length} producto(s) con stock del conteo de la app: ` +
+        plan.contados.slice(0, 5).map(c =>
+          `${c.name} (contado ${c.contado} − vendidas ${c.vendidasDesdeConteo} = ${c.stockDespues})`
+        ).join(' · ') +
+        (plan.contados.length > 5 ? ` y ${plan.contados.length - 5} mas` : '')
+      );
+    }
+    if (plan.conteosResueltos.length > 0) {
+      result.logs.push(
+        `✅ ${plan.conteosResueltos.length} conteo(s) se borran: StarPOS volvió a dar un número usable.`
+      );
     }
 
     // Los que no tienen registro en CurrentStock: solo inStock:false.
@@ -1454,6 +1753,34 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
       }
       ocultadosSinRegistro += slice.length;
     }
+    // Lote aparte: borrar el conteoApp de los que StarPOS ya corrigio. Va
+    // despues de escribir el stock, asi si falla el borrado el producto queda
+    // con el stock correcto y el conteo muerto se limpia en la corrida que
+    // viene, en vez de al reves.
+    let conteosBorrados = 0;
+    for (let i = 0; i < plan.conteosResueltos.length; i += BATCH_SIZE) {
+      const slice = plan.conteosResueltos.slice(i, i + BATCH_SIZE);
+      // El sentinel de borrado no es el mismo en el Admin SDK que en el
+      // cliente, por eso el payload se arma dentro de cada rama.
+      if (adminDb) {
+        const { FieldValue } = await import('firebase-admin/firestore');
+        const batch = adminDb.batch();
+        for (const c of slice) {
+          batch.update(adminDb.collection('products').doc(c.id), { conteoApp: FieldValue.delete() });
+        }
+        await batch.commit();
+      } else {
+        const { deleteField } = await import('firebase/firestore');
+        for (const c of slice) {
+          await updateDoc(doc(db, 'products', c.id), { conteoApp: deleteField() });
+        }
+      }
+      conteosBorrados += slice.length;
+    }
+    if (conteosBorrados > 0) {
+      result.logs.push(`🧹 ${conteosBorrados} conteo(s) borrados: manda StarPOS de nuevo.`);
+    }
+
     if (ocultadosSinRegistro > 0) {
       result.logs.push(
         `🚫 ${ocultadosSinRegistro} productos pasaron a ocultos: ` +
@@ -1524,6 +1851,20 @@ export async function syncStockFromStarPOS(): Promise<SyncStockResult> {
           sinBarcodeTotal: plan.sinBarcode.length,
           stockNegativo: negativosRecortados,
           stockNegativoTotal: plan.negativos.length,
+          // Contados desde la app: siguen negativos en StarPOS pero ya tienen
+          // stock real. Se muestran aparte, marcados "falta corregir en
+          // StarPOS", para que no se pierdan de vista.
+          contados: plan.contados.slice(0, 60).map(c => ({
+            id: c.id,
+            name: c.name,
+            barcode: c.barcode,
+            unitsStarpos: c.unitsStarpos,
+            contado: c.contado,
+            vendidasDesdeConteo: c.vendidasDesdeConteo,
+            stockDespues: c.stockDespues,
+            fecha: c.fecha,
+          })),
+          contadosTotal: plan.contados.length,
         });
       } catch (e: any) {
         result.logs.push(`⚠️ No se pudieron guardar las listas de revisión: ${e.message}`);

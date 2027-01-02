@@ -80,7 +80,7 @@ const readLocalProducts = (): Product[] | null => {
 function sanitizeProductForWrite(p: Product | Record<string, any>) {  // CQ-02: narrowed from bare `any`
   const str = (v: unknown, max: number) => (typeof v === 'string' ? v : (v == null ? '' : String(v))).slice(0, max);
   const nameClean = str(p.name, 200);
-  const clean: Record<string, string | number | boolean | null | string[]> = {
+  const clean: Record<string, string | number | boolean | null | string[] | { cantidad: number; fecha: string; admin: string }> = {
     id: Number(p.id),
     name: nameClean,
     name_lower: nameClean.trim().toLowerCase(),
@@ -113,6 +113,24 @@ function sanitizeProductForWrite(p: Product | Record<string, any>) {  // CQ-02: 
   // Codigos de StarPOS que el admin marco como "No es este" en los duplicados.
   // Los escribe el servidor; si no estuvieran aca, editar el producto o tocar
   // el switch de stock los borraria y las sugerencias volverian a aparecer.
+  // Conteo hecho desde la app para un producto con stock negativo en StarPOS.
+  // Lo escribe el endpoint /api/starpos/conteo; si no estuviera aca, editar el
+  // producto o tocar el switch de stock lo borraria y el producto volveria a
+  // quedar sin stock usable hasta que alguien lo contara de nuevo.
+  if (p.conteoApp != null && typeof p.conteoApp === 'object') {
+    const c = p.conteoApp as Record<string, unknown>;
+    const cantidad = typeof c.cantidad === 'number' ? c.cantidad : NaN;
+    // Sin una fecha valida el conteo no sirve (el sync descuenta ventas desde
+    // ahi), asi que no se propaga a medias: o va entero o no va.
+    if (Number.isFinite(cantidad) && cantidad >= 0 &&
+        typeof c.fecha === 'string' && c.fecha.trim() !== '') {
+      clean.conteoApp = {
+        cantidad: Math.floor(cantidad),
+        fecha: c.fecha.slice(0, 30),
+        admin: typeof c.admin === 'string' ? c.admin.slice(0, 200) : '',
+      };
+    }
+  }
   if (Array.isArray(p.duplicadosDescartados)) {
     const codigos: string[] = [];
     for (const x of p.duplicadosDescartados) {

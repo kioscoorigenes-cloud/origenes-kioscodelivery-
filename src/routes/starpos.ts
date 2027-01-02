@@ -19,7 +19,11 @@ import {
   descartesDe
 } from "../services/starpos";
 import type { ArticuloCatalogo, StarPOSStockRow, ProductoAppVerificacion, PasoSync } from "../services/starpos";
+// El mismo umbral que usa el sync: si el conteo usara otro, un producto
+// contado podria quedar visible con menos unidades de las que el sync permite.
+import { LOW_STOCK_THRESHOLD } from "../services/starpos";
 import { requireAdmin, getAdminFirestore } from "../services/serverAuth";
+import type { AuthedRequest } from "../services/serverAuth";
 import { logger } from "../services/logger";
 
 // Rate limiter para endpoints cron — máximo 5 requests por minuto por IP
@@ -1066,6 +1070,78 @@ export function starposRoutes({ firestoreDb }: { firestoreDb: Firestore }): Rout
       await adminDb.collection("products").doc(id).update(cambios);
       actualizarCache(id, cambios);
       return res.json({ success: true, id, cambios });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(500).json({ success: false, error: msg });
+    }
+  });
+
+  /**
+   * CONTEO DESDE LA APP — puente para los productos con stock negativo.
+   *
+   * Un stock negativo en StarPOS significa que se vendio mercaderia que nunca
+   * se ingreso al POS: el numero no sirve y el sync no lo escribe, asi que el
+   * producto se queda sin stockQty hasta que alguien corrija el POS. Contar las
+   * unidades en la gondola y mandarlas por aca destraba la venta mientras tanto.
+   *
+   * Escribe stockQty, inStock y conteoApp. NO toca manualStockOverride: ese es
+   * otro mecanismo (exime al producto del sync para siempre) y pisarlo dejaria
+   * el producto fuera del sync aun despues de que StarPOS se corrija.
+   */
+  router.post("/conteo", requireAdmin, async (req: AuthedRequest, res) => {
+    const id = String(req.body?.id || "").trim();
+    const cantidadCruda = req.body?.cantidad;
+
+    if (!id) return res.status(400).json({ success: false, error: "Falta el producto." });
+
+    // El numero viaja como number o como string desde un <input>. Un campo
+    // vacio NO es 0: seria apagar un producto sin querer.
+    const n = typeof cantidadCruda === "number" ? cantidadCruda
+      : (typeof cantidadCruda === "string" && cantidadCruda.trim() !== "" ? Number(cantidadCruda) : NaN);
+    if (!Number.isFinite(n) || n < 0) {
+      return res.status(400).json({ success: false, error: "Poné cuántas unidades hay (0 o más)." });
+    }
+    if (n > 100000) {
+      return res.status(400).json({ success: false, error: "Esa cantidad no parece real." });
+    }
+    const cantidad = Math.floor(n);
+
+    const adminDb = getAdminFirestore();
+    if (!adminDb) return res.status(503).json({ success: false, error: "Sin credenciales de servidor para escribir." });
+
+    try {
+      const ref = adminDb.collection("products").doc(id);
+      const snap = await ref.get();
+      if (!snap.exists) return res.status(404).json({ success: false, error: "El producto ya no existe." });
+
+      const cambios = {
+        stockQty: cantidad,
+        inStock: cantidad > LOW_STOCK_THRESHOLD,
+        conteoApp: {
+          cantidad,
+          fecha: new Date().toISOString(),
+          admin: req.admin?.email || "",
+        },
+      };
+
+      // Red de seguridad: este endpoint NO puede tocar nada mas. Sobre todo ni
+      // el nombre, ni la foto, ni manualStockOverride.
+      const permitidos = new Set(["stockQty", "inStock", "conteoApp"]);
+      const extra = Object.keys(cambios).filter(k => !permitidos.has(k));
+      if (extra.length > 0) {
+        throw new Error(`ABORTADO: el conteo incluye campos no permitidos: ${extra.join(", ")}`);
+      }
+
+      await ref.update(cambios);
+      actualizarCache(id, { stockQty: cambios.stockQty, inStock: cambios.inStock });
+
+      return res.json({
+        success: true,
+        id,
+        cantidad,
+        inStock: cambios.inStock,
+        fecha: cambios.conteoApp.fecha,
+      });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       return res.status(500).json({ success: false, error: msg });
