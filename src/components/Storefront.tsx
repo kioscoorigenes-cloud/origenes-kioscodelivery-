@@ -17,7 +17,7 @@ import { Product, Order, Combo, Promo, PromoBanner, DeliveryZone, AppUser } from
 import { orderStatusStep, orderStatusLabel } from '../utils/orderStatus';
 import { playChime } from '../utils/audio';
 import { notifyNewOffers } from '../utils/pushNotifications';
-import { CATS, HIDDEN_CATS, ALCOHOL_CATS, CAT_ABBR, CAT_BG, COMBOS, PROMOS_LIST, getFallbackStoreImage, isDeliveryAvailableNow, inferCategory } from '../data';
+import { CATS, HIDDEN_CATS, ALCOHOL_CATS, CAT_ABBR, CAT_BG, COMBOS, PROMOS_LIST, getFallbackStoreImage, isDeliveryAvailableNow, inferCategory, textoFranjasReparto } from '../data';
 import { DeliveryMapTracker } from './DeliveryMapTracker';
 import { Modal } from './Modal';
 import { evaluarAlertaSync, textoAlertaSync, type EstadoSyncPasos } from '../utils/estadoSync';
@@ -113,6 +113,16 @@ const isStoreOpen = (): boolean => {
   const m = now.getMinutes();
   const t = h * 60 + m;
   return STORE_HOURS.some(s => t >= s.open * 60 && t < s.close * 60);
+};
+/**
+ * El horario en texto, armado desde STORE_HOURS. Antes la portada tenia
+ * "Lun-Sab 7-14 y 17-23hs" escrito a mano, que no era el horario real y no se
+ * actualizaba al cambiar STORE_HOURS.
+ */
+const textoHorario = (): string => {
+  const hhmm = (h: number) => (h % 24).toString().padStart(2, '0') + ':00';
+  const tramos = STORE_HOURS.map(s => `${hhmm(s.open)}-${hhmm(s.close)}`).join(' y ');
+  return `Todos los días ${tramos} hs`;
 };
 const getNextOpenTime = (): string => {
   const now = new Date();
@@ -375,10 +385,14 @@ export const Storefront: React.FC<StorefrontProps> = ({
       return;
     }
 
-    setCart(newCart);
-    setShowHistoryModal(false);
-    navigate('/cart');
-    showToast("🛒 ¡Pedido cargado al carrito! 🔄");
+    // Repetir un pedido puede meter alcohol de una sin pasar por ninguna ficha
+    // de producto: se chequea la edad sobre todos los ids juntos.
+    conEdadVerificada(Object.keys(newCart).map(Number), () => {
+      setCart(newCart);
+      setShowHistoryModal(false);
+      navigate('/cart');
+      showToast("🛒 ¡Pedido cargado al carrito! 🔄");
+    });
   };
 
   // Si el cliente cerró el seguimiento, se oculta hasta que lo reabra (o haga otro pedido).
@@ -920,6 +934,21 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
     return ALCOHOL_CATS.has(cat);
   }, [products, combosList]);
 
+  /**
+   * Unica puerta del age-gate +18. Corre `accion` derecho si ya se verifico la
+   * edad o si ninguno de los ids es alcohol; si no, abre el modal y la corre
+   * recien cuando el cliente confirma.
+   *
+   * TODO camino que mete alcohol en el carrito tiene que pasar por aca:
+   * addToCart, el +1 del carrito, las sugerencias de "Aprovecha y suma" y
+   * repetir un pedido viejo. El 01/01/2027 las sugerencias del carrito usaban
+   * changeQty directo y no preguntaban nada.
+   */
+  const conEdadVerificada = useCallback((ids: Array<number | string>, accion: () => void) => {
+    if (ageVerified || !ids.some(id => esAlcohol(id))) { accion(); return; }
+    pedirEdad(accion);
+  }, [ageVerified, esAlcohol, pedirEdad]);
+
   // El agregado real, sin age-gate. Lo llama addToCart (que si lo chequea) y
   // tambien el boton "Si, tengo +18" del modal, para no volver a preguntar.
   const agregarAlCarrito = (productId: number | string, qtyToAdd = 1) => {
@@ -958,14 +987,11 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
    * Ofertas, Novedades, sugerencias, modal de producto, combos).
    */
   const addToCart = (productId: number | string, qtyToAdd = 1) => {
-    if (!ageVerified && esAlcohol(productId)) {
-      pedirEdad(() => agregarAlCarrito(productId, qtyToAdd));
-      return;
-    }
-    agregarAlCarrito(productId, qtyToAdd);
+    conEdadVerificada([productId], () => agregarAlCarrito(productId, qtyToAdd));
   };
 
-  const changeQty = (productId: number | string, delta: number) => {
+  // El cambio real de cantidad, sin age-gate.
+  const cambiarCantidad = (productId: number | string, delta: number) => {
     const tope = topeDeUnidades(productId);
     setCart(prev => {
       const cur = prev[productId] || 0;
@@ -981,6 +1007,18 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
       }
       return { ...prev, [productId]: res };
     });
+  };
+
+  /**
+   * Sumar o restar del carrito. Sumar alcohol pasa por el age-gate: el +1 y
+   * las sugerencias del carrito llegan por aca. Restar nunca pregunta.
+   */
+  const changeQty = (productId: number | string, delta: number) => {
+    if (delta > 0) {
+      conEdadVerificada([productId], () => cambiarCantidad(productId, delta));
+      return;
+    }
+    cambiarCantidad(productId, delta);
   };
 
   const removeFromCart = (productId: number | string) => {
@@ -1534,7 +1572,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
         ...(paymentMethod === 'efectivo' && Number(cashAmountPaidWith) > 0
           ? { cashAmount: Math.round(Number(cashAmountPaidWith)) }
           : {}),
-        }, customerName, customerPhone, deliveryMode === 'envio' ? customerLocation : undefined, methodLabel, statusLabel))
+        }, customerName.trim(), customerPhone.trim(), deliveryMode === 'envio' ? customerLocation : undefined, methodLabel, statusLabel))
         .catch((err: unknown): ResultadoPedido => {
           console.error('[pedido] onPlaceOrder lanzó:', err);
           return { ok: false, error: err instanceof Error ? err.message : 'Error desconocido.' };
@@ -1852,7 +1890,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                   ? '🟢 Abierto ahora — Hacé tu pedido' 
                   : `🔴 Cerrado — Abrimos a las ${getNextOpenTime()}`}
                 <span className="ml-auto text-[10px] font-medium opacity-70">
-                  Lun-Sáb 7-14 y 17-23hs
+                  {textoHorario()}
                 </span>
               </div>
 
@@ -3914,10 +3952,22 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                     placeholder="Ej: Juan Pérez"
                     value={customerName}
                     onChange={(e) => { setCustomerName(e.target.value); setNombrePrecargado(''); }}
-                    onFocus={(e) => {
-                      // Solo mientras siga siendo el nombre de la cuenta sin tocar:
-                      // así escribir encima lo reemplaza en vez de agregarse al final.
-                      if (nombrePrecargado && customerName === nombrePrecargado) e.currentTarget.select();
+                    onFocus={() => {
+                      // Antes esto hacía e.currentTarget.select(). En el celular el
+                      // navegador recoloca el caret DESPUÉS del focus y deshace la
+                      // selección, así que lo tipeado se pegaba al nombre de la
+                      // cuenta: quedó guardado un "aPRUEBA 3 - no preparar".
+                      // Vaciar el campo no depende de ningún timing.
+                      if (nombrePrecargado && customerName === nombrePrecargado) {
+                        setCustomerName('');
+                      }
+                    }}
+                    onBlur={() => {
+                      // Si tocó el campo y no escribió nada, vuelve el nombre de
+                      // la cuenta en vez de dejarlo vacío.
+                      if (nombrePrecargado && customerName.trim() === '') {
+                        setCustomerName(nombrePrecargado);
+                      }
                     }}
                     className="w-full px-3.5 py-2.5 bg-[#FAFAF8] border border-[#E8E8E0] rounded-xl focus:ring-2 focus:ring-[#1E3A5F] outline-none text-xs text-[#1A1A1A] transition-all font-medium"
                   />
@@ -3978,7 +4028,7 @@ const compressImage = (dataUrl: string, maxDim: number = 1024, quality: number =
                             </span>
                           </div>
                           <p className="text-[10px] text-[#8B8B80] mt-1 leading-normal font-medium">
-                            Nuestros despachos se realizan de 11:00 a 14:00 y de 19:00 a 00:00 hs. Reloj de control: <span className="underline">{deliverySchedule.currentHourText}</span>.
+                            Nuestros despachos se realizan de {textoFranjasReparto()} hs. Reloj de control: <span className="underline">{deliverySchedule.currentHourText}</span>.
                           </p>
                           {!deliverySchedule.available && (
                             <p className="text-[10px] text-[#1E3A5F] font-bold mt-1">

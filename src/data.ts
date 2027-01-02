@@ -9,6 +9,39 @@ export const ALCOHOL_CATS = new Set([
   'cervezas', 'fernet', 'vinos', 'bebidas_blancas', 'aperitivos'
 ]);
 
+/**
+ * Franjas de reparto del dia, en horas. Unica fuente: de aca salen tanto el
+ * calculo de si hay reparto ahora como todos los textos que lo anuncian.
+ */
+export const FRANJAS_REPARTO = [
+  { desde: 11, hasta: 14 },
+  { desde: 19, hasta: 24 },
+] as const;
+
+/** Una franja en texto, por ejemplo "19:00 a 00:00". */
+export const textoFranja = (f: { desde: number; hasta: number }): string => {
+  const hhmm = (h: number) => (h % 24).toString().padStart(2, '0') + ':00';
+  return `${hhmm(f.desde)} a ${hhmm(f.hasta)}`;
+};
+
+/** Todas las franjas en texto, por ejemplo "11:00 a 14:00 y de 19:00 a 00:00". */
+export const textoFranjasReparto = (): string =>
+  FRANJAS_REPARTO.map(textoFranja).join(' y de ');
+
+/** Si a esa hora del dia (hora + minutos/60) hay reparto. */
+export const hayRepartoA = (horaDecimal: number): boolean =>
+  FRANJAS_REPARTO.some(f => horaDecimal >= f.desde && horaDecimal < f.hasta);
+
+/** El aviso del proximo reparto para esa hora del dia. */
+export const textoProximoReparto = (horaDecimal: number): string => {
+  const [primera, segunda] = FRANJAS_REPARTO;
+  if (horaDecimal < primera.desde) return `Próximo reparto hoy de ${textoFranja(primera)}hs`;
+  if (horaDecimal >= primera.hasta && horaDecimal < segunda.desde) {
+    return `Próximo reparto hoy de ${textoFranja(segunda)}hs`;
+  }
+  return `Próximo reparto mañana de ${textoFranja(primera)}hs`;
+};
+
 export const CATS: Category[] = [
   { id: "kiosco", name: "🍫 Kiosco" },
   { id: "almacen", name: "🥫 Almacén" },
@@ -1298,18 +1331,11 @@ export const isDeliveryAvailableNow = (
 
   const decimalTime = hour + min / 60;
 
-  const inFirstSlot = decimalTime >= 11.0 && decimalTime < 14.0;
-  const inSecondSlot = decimalTime >= 19.0 && decimalTime < 24.0;
-  const available = inFirstSlot || inSecondSlot;
-
-  let nextSlotText = "";
-  if (decimalTime < 11.0) {
-    nextSlotText = "Próximo reparto hoy de 11:00 a 14:00hs";
-  } else if (decimalTime >= 14.0 && decimalTime < 19.0) {
-    nextSlotText = "Próximo reparto hoy de 19:00 a 00:00hs";
-  } else {
-    nextSlotText = "Próximo reparto mañana de 11:00 a 14:00hs";
-  }
+  // Las franjas salen de FRANJAS_REPARTO: antes los limites (11/14/19/24) y los
+  // textos estaban escritos dos veces cada uno, aca y en el checkout, asi que
+  // cambiar un horario dejaba la mitad de la app mintiendo.
+  const available = hayRepartoA(decimalTime);
+  const nextSlotText = textoProximoReparto(decimalTime);
 
   return {
     available,

@@ -68,3 +68,31 @@ describe('ALCOHOL_CATS', () => {
     );
   });
 });
+
+describe('franjas de reparto', () => {
+  it('el texto sale de FRANJAS_REPARTO, no de strings sueltos', async () => {
+    const { FRANJAS_REPARTO, textoFranja, textoFranjasReparto } = await import('../src/data');
+    expect(textoFranja(FRANJAS_REPARTO[0])).toBe('11:00 a 14:00');
+    // 24 se muestra como 00:00, no como "24:00".
+    expect(textoFranja(FRANJAS_REPARTO[1])).toBe('19:00 a 00:00');
+    expect(textoFranjasReparto()).toBe('11:00 a 14:00 y de 19:00 a 00:00');
+  });
+
+  it('hayRepartoA respeta los bordes de cada franja', async () => {
+    const { hayRepartoA } = await import('../src/data');
+    expect(hayRepartoA(10.99)).toBe(false); // antes de abrir el reparto
+    expect(hayRepartoA(11)).toBe(true);     // borde de apertura: entra
+    expect(hayRepartoA(13.99)).toBe(true);
+    expect(hayRepartoA(14)).toBe(false);    // borde de cierre: no entra
+    expect(hayRepartoA(16)).toBe(false);    // el hueco de la tarde
+    expect(hayRepartoA(19)).toBe(true);
+    expect(hayRepartoA(23.99)).toBe(true);
+  });
+
+  it('textoProximoReparto avisa la franja que viene', async () => {
+    const { textoProximoReparto } = await import('../src/data');
+    expect(textoProximoReparto(9)).toContain('hoy de 11:00 a 14:00');
+    expect(textoProximoReparto(16)).toContain('hoy de 19:00 a 00:00');
+    expect(textoProximoReparto(23)).toContain('mañana de 11:00 a 14:00');
+  });
+});

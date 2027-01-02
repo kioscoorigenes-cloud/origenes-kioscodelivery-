@@ -12,6 +12,7 @@ import { authedFetch } from './utils/authedFetch';
 import type { EstadoSyncPasos } from './utils/estadoSync';
 import { leerConfigEnvio, CONFIG_ENVIO_DEFAULT, type ConfigEnvio } from './utils/envio';
 import { conTiempoLimite, type ResultadoPedido } from './utils/pedidoEnvio';
+import { fusionarPaginaProductos } from './utils/catalogo';
 import { collection, onSnapshot, doc, setDoc, deleteDoc, addDoc } from 'firebase/firestore';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { db, auth, handleFirestoreError, OperationType } from './firebase';
@@ -354,6 +355,18 @@ export default function App() {
       }
 
       const snapshot = await getDocs(q);
+
+      // El chequeo de arriba no alcanza: entre medio hubo dos awaits (el import
+      // dinamico de firebase y este getDocs). Si el listener llego mientras
+      // tanto, esta pagina de 50 es vieja y chica, y aplicarla dejaria la
+      // tienda con 46 productos. Se descarta.
+      if (realtimeLoaded.current) {
+        setHasMore(false);
+        setProductsStatus('ready');
+        fetchLock.current = false;
+        return;
+      }
+
       const fetchedProds: Product[] = [];
       snapshot.forEach(doc => {
         const p = doc.data() as Product;
@@ -369,7 +382,8 @@ export default function App() {
       // cliente escribe en masa sobre products.
       if (reset && currentCatVal === 'all' && fetchedProds.length === 0) {
         const localProds = readLocalProducts();
-        if (localProds) setProducts(healProductList(localProds));
+        // Lo ultimo que se vio no puede pisar el catalogo completo tampoco.
+        if (localProds && !realtimeLoaded.current) setProducts(healProductList(localProds));
         setHasMore(false);
         setProductsStatus('ready');
         fetchLock.current = false;
@@ -383,13 +397,19 @@ export default function App() {
       const healedFetched = healProductList(fetchedProds);
 
       setProducts(prev => {
-        const nextList = reset ? healedFetched : [...prev, ...healedFetched];
-        const uniqueMap = new Map<number, Product>();
-        nextList.forEach(p => uniqueMap.set(p.id, p));
-        const finalUniqueList = Array.from(uniqueMap.values()).sort((a, b) => a.id - b.id);
-        
-        localStorage.setItem('origenes_products', JSON.stringify(finalUniqueList));
-        return finalUniqueList;
+        // Tercer chequeo, por si el listener llego justo entre el anterior y
+        // este updater (React puede diferirlo). fusionarPaginaProductos
+        // devuelve null cuando la pagina hay que descartarla.
+        const fusionada = fusionarPaginaProductos({
+          actuales: prev,
+          pagina: healedFetched,
+          reset,
+          catalogoCompleto: realtimeLoaded.current,
+        });
+        if (fusionada === null) return prev;
+
+        localStorage.setItem('origenes_products', JSON.stringify(fusionada));
+        return fusionada;
       });
 
       setProductsStatus('ready');
@@ -400,7 +420,7 @@ export default function App() {
         // son productos de ejemplo con precios que el kiosco no vende, y el
         // cliente no tiene como saber que no son reales.
         const localProds = readLocalProducts();
-        if (localProds) setProducts(healProductList(localProds));
+        if (localProds && !realtimeLoaded.current) setProducts(healProductList(localProds));
         setHasMore(false);
       }
       setProductsStatus(readLocalProducts() ? 'ready' : 'error');
